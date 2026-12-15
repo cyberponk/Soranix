@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld('desktop', {
   playerRect: r => ipcRenderer.send('player-rect', r),
   // the areas the layer should actually cover: Soranix windows, menus, dialogs
   layerShape: (rects, fullscreen) => ipcRenderer.send('layer-shape', rects, fullscreen),
+  // switching service: a still picture of the windows stays in front while the page restarts
+  freeze: () => ipcRenderer.invoke('freeze'),
+  unfreeze: () => ipcRenderer.send('unfreeze'),
   // Spotify login in a small pop-up window
   openLogin: url => ipcRenderer.send('open-login', url),
   // left/right balance of Soranix's sound (-100 left ... 100 right)

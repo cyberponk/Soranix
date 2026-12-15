@@ -12,6 +12,7 @@ const LF_STATE = {
   tracks: [],
   byId: new Map(),
   dlFolder: '',
+  dirTree: null,   // the folders inside your music folders, from the songs' paths (lfDirTree)
   node: 'lf:all',
   loaded: false,
   scan: null,     // reading the folders in the background: { phase: 'walk' | 'tags', found, done, total }
@@ -71,7 +72,7 @@ function lfToRow(t) {
     type: 'track',
     uri: 'file:' + t.id,
     id: String(t.id),
-    name: t.title + (t.playable ? '' : " (can't play)"),
+    name: t.title + (t.playable || t.conv ? '' : " (can't play)"),
     title: t.title,
     artist: t.artist || '',
     artists: t.artist ? t.artist.split(/,\s*/).map(n => ({ id: '', name: n })) : [],
@@ -86,7 +87,8 @@ function lfToRow(t) {
     year: t.year || 0,
     path: t.path || '',
     dir: t.dir || '',
-    playable: t.playable !== false,
+    playable: t.playable !== false || !!t.conv,
+    conv: !!t.conv,   // WMA and other formats the player can't read: converted just before playing (lfConvReady)
     hasLyrics: !!t.hasLyrics,
   };
 }
@@ -99,6 +101,7 @@ function lfApplyList(res) {
   LF_STATE.byId.clear();
   for (const r of LF_STATE.tracks) LF_STATE.byId.set(r.id, r);
   LF_STATE.loaded = true;
+  LF_STATE.dirTree = null;
 }
 
 async function lfRefresh(rescan = false) {
@@ -111,7 +114,13 @@ async function lfRefresh(rescan = false) {
 /* ------------------------------------------------------------------ Playback */
 async function lfPlayRow(row, isQueued = false) {
   if (!row) return;
-  const meta = LF_STATE.byId.get(String(row.id)) || row;
+  let meta = LF_STATE.byId.get(String(row.id)) || row;
+  if (meta.conv) {
+    const ok = await lfConvReady(meta);
+    if (ok === 'skip') { if (!isQueued && S.plCur + 1 < S.now.length) setTimeout(() => lfPlayIndex(S.plCur + 1), 600); return; }
+    if (!ok) return;
+    meta = LF_STATE.byId.get(String(row.id)) || meta;
+  }
   if (meta.playable === false) {
     showMsg(`CANNOT PLAY ${meta.fmt || 'THIS'} FORMAT — SKIPPED`, 2500);
     if (!isQueued && S.plCur + 1 < S.now.length) setTimeout(() => lfPlayIndex(S.plCur + 1), 600);
@@ -142,6 +151,7 @@ async function lfPlayRow(row, isQueued = false) {
   if (typeof eqPush === 'function') eqPush();
   try { await a.play(); }
   catch (e) { if (!/interrupted|aborted/i.test(e.message)) showMsg('COULD NOT PLAY FILE: ' + e.message.toUpperCase(), 3000); }
+  lfConvAhead();
 }
 
 function lfPlayIndex(i) {
@@ -266,7 +276,7 @@ function lfTreeNodes() {
   const n = LF_STATE.tracks.length;
   const dlAdded = LF_STATE.dlFolder && LF_STATE.folders.some(f => f.toLowerCase() === LF_STATE.dlFolder.toLowerCase());
   const folderNodes = LF_STATE.folders.length
-    ? LF_STATE.folders.map((f, i) => ['lf:dir:' + i, f.split(/[\\/]/).filter(Boolean).pop() || f, 0])
+    ? LF_STATE.folders.flatMap((f, i) => lfFolderNodes(f, i))
     : [['lf:add-folder', 'No folders yet — click Open folder', 0]];
   const nodes = [
     ['grp', lfMyMusicLabel()],
@@ -282,9 +292,10 @@ function lfTreeNodes() {
 function lfRenderTree() {
   const nodes = lfTreeNodes();
   if (comboOn()) return comboRenderTree(nodes, LF_STATE.node);
-  $('#tree').innerHTML = nodes.map(([id, label, lvl]) => id === 'grp'
+  $('#tree').classList.remove('combo');
+  $('#tree').innerHTML = nodes.map(([id, label, lvl, o]) => id === 'grp'
     ? `<div class="node grp">${esc(label)}</div>`
-    : `<div class="node${LF_STATE.node === id ? ' sel' : ''}" data-id="${esc(id)}" style="--lvl:${lvl || 0}" title="${esc(label)}">${esc(label)}</div>`).join('');
+    : `<div class="node${LF_STATE.node === id ? ' sel' : ''}" data-id="${esc(id)}" style="--lvl:${lvl || 0}" title="${esc(o?.title || label)}">${treeTw(o)}${esc(label)}</div>`).join('');
 }
 
 // a song is in a folder when its path starts with the folder and then a separator
@@ -378,6 +389,14 @@ function lfOpenNode(id, push = true) {
       node: id, kind: 'cards', title: 'Music folders', sub: `${cards.length} folders`,
       rows: cards, empty: 'No music folders added yet. Click "+ Add folder..." in the sidebar.',
       onCard: c => lfOpenNode('lf:dir:' + c.id),
+    }, push);
+  }
+  if (id.startsWith('lf:sub:')) {
+    const dir = id.slice(7);
+    const rows = lfSortRows(LF_STATE.tracks.filter(t => lfInDir(t, dir)));
+    return setView({
+      node: id, kind: 'track', title: dir.split(/[\\/]/).filter(Boolean).pop() || dir,
+      sub: `${rows.length} songs · ${dir}`, rows, empty: 'No audio files in this folder.',
     }, push);
   }
   if (id.startsWith('lf:dir:')) {
@@ -578,4 +597,91 @@ function lfScanChanged(ev) {
   // scrolling through is left alone until the reading is done (and then only if songs came or went)
   const shown = L.view?.rows?.length || 0;
   if (ev.scanning ? shown < 300 : (LF_STATE.tracks.length !== before || shown < 300)) lfOpenNode(LF_STATE.node, false);
+}
+
+/* ------------------------------------------------------------------ Subfolders in the sidebar
+   Each music folder can be opened (its arrow) to show the folders inside it, and those too, as
+   deep as they go; all closed at first, and what you open is remembered. Clicking one lists its
+   songs and those of the folders inside it. Built from the songs' paths (no disk reads). */
+const lfOpenDirs = new Set(LS.get('lfOpenDirs', []));
+function lfDirTree() {
+  if (LF_STATE.dirTree) return LF_STATE.dirTree;
+  const roots = LF_STATE.folders.map(f => ({ path: f.replace(/[\\/]+$/, ''), kids: new Map() }));
+  for (const t of LF_STATE.tracks) {
+    const r = roots.find(x => lfInDir(t, x.path)); if (!r) continue;
+    const rel = String(t.dir || '').slice(r.path.length).split(/[\\/]/).filter(Boolean);
+    let node = r, at = r.path;
+    for (const part of rel) {
+      at += (at.includes('/') && !at.includes('\\') ? '/' : '\\') + part;
+      let k = node.kids.get(part.toLowerCase());
+      if (!k) { k = { name: part, path: at, kids: new Map() }; node.kids.set(part.toLowerCase(), k); }
+      node = k;
+    }
+  }
+  return (LF_STATE.dirTree = roots);
+}
+const lfSortedKids = n => [...n.kids.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+// the sidebar items for one music folder: itself, and what's open inside it
+function lfFolderNodes(f, i) {
+  const root = lfDirTree()[i], key = String(f).toLowerCase();
+  const out = [['lf:dir:' + i, f.split(/[\\/]/).filter(Boolean).pop() || f, 0, { tw: root?.kids.size ? (lfOpenDirs.has(key) ? 'open' : 'shut') : 'none', key, title: f }]];
+  const add = (n, lvl) => {
+    for (const k of lfSortedKids(n)) {
+      const kk = k.path.toLowerCase();
+      out.push(['lf:sub:' + k.path, k.name, lvl, { tw: k.kids.size ? (lfOpenDirs.has(kk) ? 'open' : 'shut') : 'none', key: kk, title: k.path }]);
+      if (k.kids.size && lfOpenDirs.has(kk)) add(k, lvl + 1);
+    }
+  };
+  if (root && lfOpenDirs.has(key)) add(root, 1);
+  return out;
+}
+// a folder's arrow clicked: open / closed (the sidebar is drawn again; nothing is read from disk)
+function lfToggleDir(key) {
+  if (lfOpenDirs.has(key)) lfOpenDirs.delete(key); else lfOpenDirs.add(key);
+  LS.set('lfOpenDirs', [...lfOpenDirs]);
+  if (locOn()) lfRenderTree(); else if (typeof comboOn === 'function' && comboOn()) ytRenderTree();
+}
+
+/* ------------------------------------------------------------------ WMA and other formats
+   The player can't read WMA, APE, AIFF...: they're converted to MP3 with ffmpeg just before they
+   play (once: the copy is kept), and the next one in the list is converted ahead, so there's no
+   wait between songs. ffmpeg comes from Soranix's downloads (asked once: about 200 MB). */
+let lfConvAsked = false;
+async function lfConvReady(meta, quiet = false) {
+  const id = String(meta.id);
+  // (a conversion takes a moment: said on the display if it isn't done at once)
+  const slow = quiet ? 0 : setTimeout(() => showMsg('CONVERTING ' + (meta.fmt || '') + '...', 4000), 400);
+  let r = await window.desktop.lf('prepare', { id }).catch(e => ({ error: e.message }));
+  clearTimeout(slow);
+  if (r?.needFfmpeg) {
+    if (quiet) return false;
+    if (lfConvAsked && !LS.get('lfFfmpegOk', false)) { showMsg(`${meta.fmt || 'THIS FORMAT'} NEEDS FFMPEG - SKIPPED`, 2500); return 'skip'; }
+    lfConvAsked = true;
+    const yes = await winConfirm(`"${meta.title || meta.name}" is a ${meta.fmt || 'file'} file, which the player can't read by itself. Soranix can convert these with ffmpeg (free; a one-time download of about ${r.mb} MB from GitHub, checked against its published fingerprint).\n\nDownload ffmpeg now?`, { title: 'PLAY ' + (meta.fmt || 'THIS FORMAT'), ok: 'Download' });
+    if (!yes) return 'skip';
+    LS.set('lfFfmpegOk', true);
+    const off = lfConvToolProgress();
+    showMsg('DOWNLOADING FFMPEG...', 4000);
+    r = await window.desktop.lf('prepare', { id, fetch: true }).catch(e => ({ error: e.message }));
+    off();
+  }
+  if (r?.error) { if (!quiet) showMsg(('COULD NOT PLAY: ' + r.error).toUpperCase().slice(0, 120), 3500); return quiet ? false : 'skip'; }
+  // ffmpeg read its tags and length: the row is brought up to date
+  if (r?.row) {
+    const nr = lfToRow(r.row), i = LF_STATE.tracks.findIndex(t => t.id === nr.id);
+    if (i >= 0) { Object.assign(LF_STATE.tracks[i], nr); LF_STATE.byId.set(nr.id, LF_STATE.tracks[i]); }
+  }
+  return true;
+}
+// the next song in the list, converted while this one plays (only when ffmpeg is already there)
+function lfConvAhead() {
+  const nx = S.now[S.plCur + 1];
+  const meta = nx && svcOfRow(nx) === 'lf' ? LF_STATE.byId.get(String(nx.id)) : null;
+  if (meta?.conv) lfConvReady(meta, true).catch(() => {});
+}
+// ffmpeg's download, on the display
+function lfConvToolProgress() {
+  let on = true;
+  window.desktop?.onDl?.(m => { if (on && m?.type === 'tool' && m.name === 'ffmpeg') showMsg(m.unpack ? 'UNPACKING FFMPEG...' : `DOWNLOADING FFMPEG: ${m.pct}% (${m.mb || 0} MB)`, 3000); });
+  return () => { on = false; };
 }

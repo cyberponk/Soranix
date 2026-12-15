@@ -274,8 +274,10 @@ async function switchService(s) {
     // start the service's window now: it loads while the player restarts (it lives on in the
     // background process, so the restarted player finds it already loading)
     webCall(s, 'hello').catch(() => {});
-    setTimeout(() => location.reload(), 30);
-  } else location.reload();
+  }
+  // the windows stay on screen as a still picture until the restarted page shows them again
+  await Promise.race([window.desktop?.freeze?.(), sleep(1500)]).catch(() => {});
+  location.reload();
 }
 // every service, with a tick if it shows in the logo's switch and in "Choose your music"; the menu
 // stays open, so several can be changed at once
@@ -805,6 +807,7 @@ function ytRenderTree() {
   const nodes = ytTreeNodes();
   if (YT.svc === 'ytm' && YT.ready) comboKeepYtm();
   if (comboOn()) return comboRenderTree(nodes, L.node);
+  $('#tree').classList.remove('combo');
   $('#tree').innerHTML = nodes.map(([id, label, lvl]) => id === 'grp'
     ? `<div class="node grp">${esc(label)}</div>`
     : `<div class="node${L.node === id ? ' sel' : ''}" data-id="${esc(id)}" style="--lvl:${lvl || 0}" title="${esc(label)}">${esc(label)}</div>`).join('');
@@ -1640,18 +1643,21 @@ function comboLfNodes() {
 function comboRenderTree(own, selId) {
   const cur = YT.svc, open = LS.get('comboOpen', { lf: true, ytm: true });
   const order = ['lf', 'ytm'];   // always in this order, whichever is on
+  $('#tree').classList.add('combo');
   $('#tree').innerHTML = order.map(svc => {
     const mine = svc === cur, shut = open[svc] === false;
     const nodes = mine ? own : svc === 'lf' ? comboLfNodes() : comboYtmNodes();
     return `<div class="node root${mine ? ' cur' : ''}" data-root="${svc}" title="${mine ? 'On now' : 'Click an item to switch to ' + COMBO_NAMES[svc]}">` +
       `<span class="tw">${shut ? '\u25B8' : '\u25BE'}</span>${esc(COMBO_NAMES[svc])}</div>` +
-      (shut ? '' : nodes.map(([id, label, lvl]) => id === 'grp'
+      (shut ? '' : nodes.map(([id, label, lvl, o]) => id === 'grp'
         ? `<div class="node grp" style="--lvl:1">${esc(label)}</div>`
-        : `<div class="node${mine ? '' : ' other'}${mine && selId === id ? ' sel' : ''}" data-id="${esc(mine ? id : 'sw:' + svc + ':' + id)}" style="--lvl:${(lvl || 0) + 1}" title="${esc(label)}">${esc(label)}</div>`).join(''));
+        : `<div class="node${mine ? '' : ' other'}${mine && selId === id ? ' sel' : ''}" data-id="${esc(mine ? id : 'sw:' + svc + ':' + id)}" style="--lvl:${(lvl || 0) + 1}" title="${esc(o?.title || label)}">${treeTw(o)}${esc(label)}</div>`).join(''));
   }).join('');
 }
 // a root clicked: folded / unfolded. Answers true when the click was the combined tree's own.
 function comboTreeClick(e) {
+  const tw = e.target.closest('[data-tw]');
+  if (tw) { lfToggleDir(tw.dataset.tw); return true; }
   const r = e.target.closest('.node[data-root]');
   if (r) {
     const open = LS.get('comboOpen', { lf: true, ytm: true }); open[r.dataset.root] = open[r.dataset.root] === false;
@@ -1674,3 +1680,7 @@ function comboTakeNode(svc) {
   LS.del('comboNode');
   return w.svc === svc ? String(w.node || '') : '';
 }
+
+// a folder's open / close arrow in the sidebar (o: { tw: 'open' | 'shut' | 'none', key }), or nothing
+const treeTw = o => (!o?.tw ? '' : o.tw === 'none' ? '<span class="ftw"></span>'
+  : `<span class="ftw" data-tw="${esc(o.key)}" title="${o.tw === 'open' ? 'Close' : 'Open'}">${o.tw === 'open' ? '▾' : '▸'}</span>`);

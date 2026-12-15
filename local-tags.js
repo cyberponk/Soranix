@@ -6,7 +6,9 @@ const fs = require('fs');
 const path = require('path');
 
 const PLAYABLE_EXT = new Set(['.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.wav', '.webm']);
-const UNSUPPORTED_EXT = new Set(['.wma', '.ape', '.alac', '.aiff', '.aif', '.mpc', '.wv']);
+// the player can't read these itself: converted to MP3 just before they play (main.js lfConvert),
+// with Windows' own codecs (as Winamp's in_wm did) or ffmpeg. Videos give their sound.
+const UNSUPPORTED_EXT = new Set(['.wma', '.asf', '.ape', '.alac', '.aiff', '.aif', '.mpc', '.wv', '.mpg', '.mpeg', '.mp2', '.ac3']);
 const MIME_BY_EXT = {
   '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac',
   '.ogg': 'audio/ogg', '.opus': 'audio/opus', '.wav': 'audio/wav', '.webm': 'audio/webm',
@@ -231,6 +233,7 @@ function parseWav(fd, size) {
     const len = b.readUInt32LE(pos + 4);
     pos += 8;
     if (id === 'fmt ' && pos + 16 <= b.length) {
+      out.codec = b.readUInt16LE(pos);
       const sr = b.readUInt32LE(pos + 4);
       byteRate = b.readUInt32LE(pos + 8);
       if (sr > 0) out.khz = Math.round(sr / 1000);
@@ -384,7 +387,7 @@ function readTags(filePath, wantCover = false) {
   const ext = path.extname(filePath).toLowerCase();
   const base = path.basename(filePath, ext);
   const st = fs.statSync(filePath);
-  const playable = PLAYABLE_EXT.has(ext);
+  let playable = PLAYABLE_EXT.has(ext);
   let meta = {};
   if (playable && st.size > 0) {
     const fd = fs.openSync(filePath, 'r');
@@ -396,6 +399,9 @@ function readTags(filePath, wantCover = false) {
       else if (ext === '.ogg' || ext === '.opus') meta = parseOgg(fd, st.size);
     } catch {} finally { fs.closeSync(fd); }
   }
+  // a WAV in another codec than plain PCM (IMA ADPCM, GSM...): the player can't read it, so it's converted
+  const wavOdd = ext === '.wav' && meta.codec != null && ![1, 3, 0xFFFE].includes(meta.codec);
+  if (wavOdd) playable = false;
   // Filename fallback ("Artist - Title" or bare filename)
   let title = meta.title || '', artist = meta.artist || '';
   if (!title) {
@@ -411,6 +417,8 @@ function readTags(filePath, wantCover = false) {
     title, artist, album: meta.album || '', track: meta.track || 0, year: meta.year || 0,
     dur: meta.dur || 0, kbps: meta.kbps || 0, khz: meta.khz || 0,
     fmt: ext.slice(1).toUpperCase(), playable,
+    conv: !playable && (UNSUPPORTED_EXT.has(ext) || wavOdd),
+    ...(ext === '.wav' ? { codec: meta.codec ?? 0 } : {}),
     hasCover: !!(meta.hasCover || folderCover),
     folderCover,
     cover: meta.cover || null,

@@ -127,27 +127,35 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
         if (!IS_WIN) fs.chmodSync(tmp, 0o755);
         fs.renameSync(tmp, bin('yt-dlp'));
       }
-      if (!await findFfmpeg()) {
-        if (!FF_ASSET) throw new Error('ffmpeg is needed: install it with Homebrew (brew install ffmpeg), then try again');
-        const work = fs.mkdtempSync(path.join(TOOLS, 'ff-'));
-        try {
-          const arc = path.join(work, FF_ASSET);
-          await fetchChecked(FF_REL, FF_ASSET, 'checksums.sha256', arc, 'ffmpeg');
-          send({ type: 'tool', name: 'ffmpeg', pct: 100, unpack: true });
-          // Windows 10 and 11 come with tar, which also opens .zip files
-          const tar = IS_WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-          const r = await run(tar, IS_WIN ? ['-xf', arc, '-C', work] : ['-xJf', arc, '-C', work]);
-          if (r.code !== 0) throw new Error('could not unpack ffmpeg: ' + r.err.trim().split('\n').pop());
-          const inner = path.join(work, FF_ASSET.replace(/\.(zip|tar\.xz)$/, ''), 'bin', IS_WIN ? 'ffmpeg.exe' : 'ffmpeg');
-          if (!fs.existsSync(inner)) throw new Error('the ffmpeg download had no ffmpeg in it');
-          fs.copyFileSync(inner, bin('ffmpeg'));
-          if (!IS_WIN) fs.chmodSync(bin('ffmpeg'), 0o755);
-          ffPath = null;
-        } finally { fs.rmSync(work, { recursive: true, force: true }); }
-      }
+      if (!await findFfmpeg()) await fetchFfmpeg();
       return status();
     })().finally(() => { installing = null; });
     return installing;
+  }
+  // ffmpeg alone (the Local player converts the formats the player can't read, such as WMA, with it)
+  let ffFetching = null;
+  function installFfmpeg() {
+    if (!ffFetching) ffFetching = (async () => { if (!await findFfmpeg()) await fetchFfmpeg(); return findFfmpeg(); })().finally(() => { ffFetching = null; });
+    return ffFetching;
+  }
+  async function fetchFfmpeg() {
+    if (!FF_ASSET) throw new Error('ffmpeg is needed: install it with Homebrew (brew install ffmpeg), then try again');
+    fs.mkdirSync(TOOLS, { recursive: true });
+    const work = fs.mkdtempSync(path.join(TOOLS, 'ff-'));
+    try {
+      const arc = path.join(work, FF_ASSET);
+      await fetchChecked(FF_REL, FF_ASSET, 'checksums.sha256', arc, 'ffmpeg');
+      send({ type: 'tool', name: 'ffmpeg', pct: 100, unpack: true });
+      // Windows 10 and 11 come with tar, which also opens .zip files
+      const tar = IS_WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+      const r = await run(tar, IS_WIN ? ['-xf', arc, '-C', work] : ['-xJf', arc, '-C', work]);
+      if (r.code !== 0) throw new Error('could not unpack ffmpeg: ' + r.err.trim().split('\n').pop());
+      const inner = path.join(work, FF_ASSET.replace(/\.(zip|tar\.xz)$/, ''), 'bin', IS_WIN ? 'ffmpeg.exe' : 'ffmpeg');
+      if (!fs.existsSync(inner)) throw new Error('the ffmpeg download had no ffmpeg in it');
+      fs.copyFileSync(inner, bin('ffmpeg'));
+      if (!IS_WIN) fs.chmodSync(bin('ffmpeg'), 0o755);
+      ffPath = null;
+    } finally { fs.rmSync(work, { recursive: true, force: true }); }
   }
 
   // ---------------------------------------------------------------- file names
@@ -422,4 +430,5 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
     for (const k of kids) { try { k.kill(); } catch {} }
     for (const j of jobs.values()) if (j.scDir) { try { fs.rmSync(j.scDir, { recursive: true, force: true }); } catch {} }
   });
+  return { findFfmpeg, installFfmpeg };
 };

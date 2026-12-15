@@ -100,6 +100,7 @@ function openLink(url) {
 }
 
 let lfServe = null;
+let DL_TOOLS = null;   // downloads.js: { findFfmpeg, installFfmpeg } (the Local player converts WMA... with ffmpeg)
 // The bytes a Range header asks for, of a file of total bytes: [start, end] (from 0), or null if
 // they can't be served (416). "bytes=500-" from byte 500 on; "bytes=-500" the last 500 bytes.
 function byteRange(range, total) {
@@ -830,6 +831,45 @@ app.whenReady().then(async () => {
       applyHover();
     }
   });
+  // Switching music service restarts the page, which drew nothing for a moment (the player
+  // vanished, then came back). So a picture of the windows as they are is put in front, in a
+  // window of its own shaped like them, and taken away once the restarted page has drawn itself.
+  let freezeWin = null, freezeTimer = 0;
+  const unfreeze = () => {
+    clearTimeout(freezeTimer);
+    const w = freezeWin; freezeWin = null;
+    if (w && !w.isDestroyed()) w.destroy();
+  };
+  ipcMain.handle('freeze', async e => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || IS_MAC || !layerVisible() || !shapeRects.length) return false;
+    unfreeze();
+    try {
+      const img = await win.webContents.capturePage();
+      if (img.isEmpty()) return false;
+      const b = win.getBounds();
+      const w = freezeWin = new BrowserWindow({
+        parent: host, skipTaskbar: true, x: b.x, y: b.y, width: b.width, height: b.height,
+        frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false, show: false,
+        resizable: false, movable: false, maximizable: false, minimizable: false, fullscreenable: false, focusable: false,
+        title: 'Winamp (Soranix)', icon: ICON,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
+      });
+      w.setIgnoreMouseEvents(true);
+      try { w.setShape(shapeRects); } catch {}
+      if (win.isAlwaysOnTop()) w.setAlwaysOnTop(true, visualizerFullscreen ? 'screen-saver' : 'floating');
+      await w.loadURL('data:text/html,' + encodeURIComponent('<!DOCTYPE html><html style="margin:0;background:transparent;overflow:hidden"><body style="margin:0"><img id="i" style="display:block;width:100vw;height:100vh"></body></html>'));
+      await w.webContents.executeJavaScript(`new Promise(r => { i.onload = r; i.onerror = r; i.src = ${JSON.stringify(img.toDataURL())}; })`);
+      if (freezeWin !== w) return false;
+      w.setBounds(b);
+      w.showInactive(); w.moveTop();
+      await new Promise(r => setTimeout(r, 60));   // (on screen before the page goes)
+      freezeTimer = setTimeout(unfreeze, 10000);    // whatever happens, never stay frozen
+      return true;
+    } catch (err) { console.error('freeze', err); unfreeze(); return false; }
+  });
+  ipcMain.on('unfreeze', e => { if (win && !win.isDestroyed() && e.sender === win.webContents) unfreeze(); });
+  host.on('minimize', unfreeze); host.on('hide', unfreeze);
+
   host.on('minimize', leaveFullscreen);
   win.on('minimize', leaveFullscreen);
   win.on('hide', leaveFullscreen);
@@ -2261,6 +2301,7 @@ app.whenReady().then(async () => {
     title: c.title || path.basename(fp, path.extname(fp)), artist: c.artist || '', album: c.album || '',
     track: c.track || 0, year: c.year || 0, dur: c.dur || 0, kbps: c.kbps || 0, khz: c.khz || 0,
     fmt: c.fmt || '', playable: !!c.playable, hasCover: !!c.hasCover, hasLyrics: !!c.hasLyrics,
+    conv: !c.playable && (!!c.conv || UNSUPPORTED_EXT.has(path.extname(fp).toLowerCase())),   // plays once converted (lfConvert)
   });
   // ---- reading the folders: in a thread of its own (lf-scan-worker.js), so a big folder or a slow
   // network drive never freezes Soranix. What's known so far answers at once (lfTracksNow); the
@@ -2290,7 +2331,7 @@ app.whenReady().then(async () => {
     const all = !roots;
     const want = all ? [...LF.folders, ...LF.files] : roots.map(lfNorm);
     const known = {};
-    for (const [fp, c] of Object.entries(LF.cache)) if (all || want.some(r => fp === r || lfUnder(fp, r))) known[fp] = [c.mtimeMs, c.size];
+    for (const [fp, c] of Object.entries(LF.cache)) if (all || want.some(r => fp === r || lfUnder(fp, r))) { if (c.codec == null && /\.wav$/i.test(fp)) continue; known[fp] = [c.mtimeMs, c.size]; }   // (WAVs read before their codec was looked at: again)
     const run = new Promise(resolve => {
       const seen = new Set();
       let lastList = Date.now(), fresh = 0, finished = false;
@@ -2341,6 +2382,109 @@ app.whenReady().then(async () => {
     return run;
   }
   let lfReadOnce = false;
+  // ---- formats the player can't read (WMA, APE, AIFF, MPG, ADPCM WAVs...): converted to an MP3 kept
+  // in a cache folder (at most about 1 GB: the oldest go first), named after the file and its date so
+  // a changed file is converted again. On Windows, Windows' own codecs do it first (Winamp's in_wm
+  // used them too: nothing to download); ffmpeg, if there is one, for what they can't read.
+  // Windows' converter (MediaTranscoder), run by PowerShell: file in SX_SRC, MP3 to SX_DST; it
+  // answers the file's tags and length as JSON
+  const LF_WIN_CONV = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$m = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 }
+$opT = $m | Where-Object { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' } | Select-Object -First 1
+$actP = $m | Where-Object { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncActionWithProgress\`1' } | Select-Object -First 1
+function Op($op, [Type]$t) { $k = $opT.MakeGenericMethod($t).Invoke($null, @($op)); $k.Wait() | Out-Null; $k.Result }
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Media.Transcoding.MediaTranscoder, Windows.Media.Transcoding, ContentType = WindowsRuntime]
+$null = [Windows.Media.MediaProperties.MediaEncodingProfile, Windows.Media.MediaProperties, ContentType = WindowsRuntime]
+$dst = $env:SX_DST
+$in = Op ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:SX_SRC)) ([Windows.Storage.StorageFile])
+$dir = Op ([Windows.Storage.StorageFolder]::GetFolderFromPathAsync([IO.Path]::GetDirectoryName($dst))) ([Windows.Storage.StorageFolder])
+$out = Op ($dir.CreateFileAsync([IO.Path]::GetFileName($dst), [Windows.Storage.CreationCollisionOption]::ReplaceExisting)) ([Windows.Storage.StorageFile])
+$prof = [Windows.Media.MediaProperties.MediaEncodingProfile]::CreateMp3([Windows.Media.MediaProperties.AudioEncodingQuality]::High)
+$tc = New-Object Windows.Media.Transcoding.MediaTranscoder
+$prep = Op ($tc.PrepareFileTranscodeAsync($in, $out, $prof)) ([Windows.Media.Transcoding.PrepareTranscodeResult])
+if (-not $prep.CanTranscode) { throw "Windows can't read it ($($prep.FailureReason))" }
+$k = $actP.MakeGenericMethod([double]).Invoke($null, @($prep.TranscodeAsync())); $k.Wait() | Out-Null
+$mp = Op ($in.Properties.GetMusicPropertiesAsync()) ([Windows.Storage.FileProperties.MusicProperties])
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+@{ title = $mp.Title; artist = $mp.Artist; album = $mp.Album; track = $mp.TrackNumber; year = $mp.Year; ms = [long]$mp.Duration.TotalMilliseconds; kbps = [int]($mp.Bitrate / 1000) } | ConvertTo-Json -Compress`;
+  function lfWinConvert(fp, tmp) {
+    return new Promise((resolve, reject) => {
+      const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const p = spawn(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(LF_WIN_CONV, 'utf16le').toString('base64')],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SX_SRC: fp, SX_DST: tmp } });
+      let out = '', err = '';
+      p.stdout.on('data', d => { if (out.length < 20000) out += d; });
+      p.stderr.on('data', d => { if (err.length < 20000) err += d; });
+      const kill = setTimeout(() => { try { p.kill(); } catch {} }, 5 * 60000);
+      p.on('error', e => { clearTimeout(kill); reject(e); });
+      p.on('close', code => {
+        clearTimeout(kill);
+        let info = null; try { info = JSON.parse(out.trim().split('\n').pop()); } catch {}
+        let ok = false; try { ok = fs.statSync(tmp).size > 0; } catch {}
+        if (code === 0 && ok) return resolve(info || {});
+        const why = (/Windows can't read it[^\r\n]*/.exec(err) || [])[0] || 'Windows could not convert it';
+        reject(new Error(why));
+      });
+    });
+  }
+  const LF_CONV_DIR = path.join(app.getPath('userData'), 'converted');
+  const lfConvPath = (fp, st) => path.join(LF_CONV_DIR, require('crypto').createHash('sha1').update(fp.toLowerCase() + '|' + st.mtimeMs + '|' + st.size).digest('hex').slice(0, 20) + '.mp3');
+  const LF_CONVERTING = new Map();
+  function lfConvert(fp, ff) {
+    if (LF_CONVERTING.has(fp)) return LF_CONVERTING.get(fp);
+    const job = (async () => {
+      const st = await fs.promises.stat(fp);
+      const out = lfConvPath(fp, st);
+      let report = '', info = null;
+      if (!fs.existsSync(out)) {
+        fs.mkdirSync(LF_CONV_DIR, { recursive: true });
+        const tmp = out.replace(/\.mp3$/, '.part.mp3');
+        if (!ff) info = await lfWinConvert(fp, tmp).catch(e => { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; });
+        else await new Promise((resolve, reject) => {
+          const p = spawn(ff, ['-hide_banner', '-nostdin', '-y', '-i', fp, '-vn', '-map_metadata', '0', '-c:a', 'libmp3lame', '-q:a', '0', '-f', 'mp3', tmp], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+          p.stderr.on('data', d => { if (report.length < 20000) report += d; });
+          p.on('error', reject);
+          p.on('close', code => (code === 0 ? resolve() : reject(new Error('ffmpeg could not convert it (' + (report.trim().split('\n').pop() || code) + ')'))));
+        }).catch(e => { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; });
+        fs.renameSync(tmp, out);
+        lfConvPrune(out);
+      }
+      // what ffmpeg read from the file: its length and tags (the tag reader doesn't know these formats)
+      const c = LF.cache[fp];
+      // (what Windows read from it)
+      if (c && info) {
+        if (info.ms > 0 && !c.dur) c.dur = info.ms;
+        if (info.kbps > 0 && !c.kbps) c.kbps = info.kbps;
+        if (info.title && info.title.toLowerCase() !== path.basename(fp).toLowerCase()) c.title = info.title; if (info.artist) c.artist = info.artist; if (info.album && !c.album) c.album = info.album;
+        if (info.track > 0 && !c.track) c.track = info.track; if (info.year > 0 && !c.year) c.year = info.year;
+        lfSaveCfg();
+      }
+      if (c && report) {
+        const tag = k => (report.match(new RegExp('^\\s+' + k + '\\s*:\\s*(.+)$', 'mi')) || [])[1]?.trim() || '';
+        const d = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(report);
+        if (d && !c.dur) c.dur = Math.round(((+d[1] * 60 + +d[2]) * 60 + +d[3]) * 1000);
+        const br = /bitrate:\s*(\d+)\s*kb\/s/.exec(report); if (br && !c.kbps) c.kbps = +br[1];
+        const hz = /Audio:.*?(\d+) Hz/.exec(report); if (hz && !c.khz) c.khz = Math.round(+hz[1] / 1000);
+        const title = tag('title'), artist = tag('artist') || tag('author') || tag('album_artist'), album = tag('album');
+        if (title) c.title = title; if (artist) c.artist = artist; if (album && !c.album) c.album = album;
+        const tr = parseInt(tag('track'), 10); if (tr && !c.track) c.track = tr;
+        const yr = parseInt(tag('date') || tag('year'), 10); if (yr && !c.year) c.year = yr;
+        lfSaveCfg();
+      }
+      return c ? lfPublicRow(fp, c) : null;
+    })().finally(() => LF_CONVERTING.delete(fp));
+    LF_CONVERTING.set(fp, job);
+    return job;
+  }
+  function lfConvPrune(keep) {
+    try {
+      const files = fs.readdirSync(LF_CONV_DIR).filter(f => f.endsWith('.mp3') && !f.endsWith('.part.mp3')).map(f => { const p = path.join(LF_CONV_DIR, f), s = fs.statSync(p); return { p, size: s.size, at: s.mtimeMs }; }).sort((a, b) => a.at - b.at);
+      let total = files.reduce((n, f) => n + f.size, 0);
+      for (const f of files) { if (total < 1024 * 1048576) break; if (f.p === keep) continue; fs.rmSync(f.p, { force: true }); total -= f.size; }
+    } catch {}
+  }
   const lfWatchSync = () => {
     const want = new Set(LF.folders);
     for (const [dir, w] of LF.watchers) { if (!want.has(dir)) { try { w.close(); } catch {} LF.watchers.delete(dir); } }
@@ -2388,19 +2532,24 @@ app.whenReady().then(async () => {
       } catch {}
       res.writeHead(404); res.end('No cover'); return true;
     }
-    let st;
+    let st, src = fp;
     try { st = fs.statSync(fp); } catch { res.writeHead(404); res.end('File moved or deleted'); return true; }
-    const mime = MIME_BY_EXT[path.extname(fp).toLowerCase()] || 'application/octet-stream';
+    // a format the player can't read (WMA...): its converted copy (made by 'prepare' just before)
+    if (UNSUPPORTED_EXT.has(path.extname(fp).toLowerCase()) || LF.cache[fp]?.conv) {
+      src = lfConvPath(fp, st);
+      try { st = fs.statSync(src); } catch { res.writeHead(404); res.end('Not converted yet'); return true; }
+    }
+    const mime = src !== fp ? 'audio/mpeg' : MIME_BY_EXT[path.extname(fp).toLowerCase()] || 'application/octet-stream';
     const total = st.size, range = req.headers.range;
     if (range) {
       const r = byteRange(range, total);
       if (!r) { res.writeHead(416, { 'Content-Range': `bytes */${total}` }); res.end(); return true; }
       const [start, end] = r;
       res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${total}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Content-Type': mime, 'Cache-Control': 'no-store' });
-      fs.createReadStream(fp, { start, end }).pipe(res);
+      fs.createReadStream(src, { start, end }).pipe(res);
     } else {
       res.writeHead(200, { 'Content-Length': total, 'Accept-Ranges': 'bytes', 'Content-Type': mime, 'Cache-Control': 'no-store' });
-      fs.createReadStream(fp).pipe(res);
+      fs.createReadStream(src).pipe(res);
     }
     return true;
   };
@@ -2467,6 +2616,22 @@ app.whenReady().then(async () => {
       for (const fp of Object.keys(LF.cache)) if (lfUnder(fp, n) && !lfInLibrary(fp)) delete LF.cache[fp];
       lfSaveCfg(); lfWatchSync();
       return { folders: LF.folders, tracks: lfTracksNow(), dlFolder: lfDlFolder() };
+    }
+    // a WMA (or other format the player can't read) about to play: converted once, then served.
+    // arg: { id, fetch }: fetch = may download ffmpeg (asked first in the page) if it's missing
+    if (fn === 'prepare') {
+      const fp = LF.byId.get(String(arg?.id || ''));
+      if (!fp) return { error: 'File not in the library' };
+      // Windows' own codecs first: nothing to download
+      let winErr = null;
+      if (IS_WIN) { try { return { ok: true, row: await lfConvert(fp, null) }; } catch (e) { winErr = e; } }
+      let ff = await DL_TOOLS?.findFfmpeg?.().catch(() => null);
+      // (Windows couldn't, and ffmpeg is only worth its download for the formats it alone reads)
+      if (!ff && winErr && !/\.(ape|mpc|wv|alac)$/i.test(fp)) return { error: winErr.message };
+      if (!ff && arg?.fetch) ff = await DL_TOOLS.installFfmpeg().catch(e => { throw new Error('Could not get ffmpeg: ' + e.message); });
+      if (!ff) return { needFfmpeg: true, mb: 200 };
+      const row = await lfConvert(fp, ff);
+      return { ok: true, row };
     }
     if (fn === 'show-in-folder') {
       const fp = LF.byId.get(String(arg || ''));
@@ -2602,7 +2767,7 @@ app.whenReady().then(async () => {
     if (t && scTokenExp(t) && scTokenExp(t) - Date.now() / 1000 < 300) { await scRefresh().catch(() => {}); t = (await scCookies()).oauth_token?.value; }
     return t && !(scTokenExp(t) && scTokenExp(t) < Date.now() / 1000) ? t : null;
   };
-  require('./downloads.js')({ ipcMain, app, shell, getWin: () => win, scLogin: scLoginForDownloads });
+  DL_TOOLS = require('./downloads.js')({ ipcMain, app, shell, getWin: () => win, scLogin: scLoginForDownloads });
   // the link Soranix was started with (asked for once, when the player is ready)
   ipcMain.handle('start-link', () => { const l = startLink; startLink = ''; return l; });
   // Settings > Links > Play copied links: a new music link copied in another app (Discord,

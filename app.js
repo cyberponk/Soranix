@@ -1058,7 +1058,7 @@ function setupLib() {
   let lastTreeClick = { id: '', at: 0 };
   $('#tree').onclick = e => {
     // (Local music + YouTube Music in one tree: a root folds, the other one's items switch to it)
-    if (typeof comboTreeClick === 'function' && comboTreeClick(e)) return;
+    if (typeof comboTreeClick === 'function' && comboTreeClick(e)) return;   // (also a folder's arrow)
     const n = e.target.closest('.node[data-id]'); if (!n) return;
     const id = n.dataset.id, now = performance.now();
     const twice = lastTreeClick.id === id && now - lastTreeClick.at < 450;
@@ -1365,6 +1365,10 @@ function renderView() {
       // each song's cover next to its number (the address comes with the list: no extra requests)
       (cls === 'num' && r.img && rowArt() ? `<img class="rowart" src="${esc(r.img)}" alt="" loading="lazy">` : '') +
       `${esc(f(r, i))}</td>`).join('') + '</tr>').join('');
+  // another list (a folder, a playlist...) starts at its top; More and re-sorts keep your place
+  const wrap = body.closest('.tablewrap');
+  if (wrap && (wrap.dataset.node !== String(v.node) || wrap.dataset.tab !== String(v.tabKey))) wrap.scrollTop = 0;
+  if (wrap) { wrap.dataset.node = String(v.node); wrap.dataset.tab = String(v.tabKey); }
   $('#lib-more').disabled = v.canMore ? !v.canMore() : !v.next;   // (YouTube Music / SoundCloud search pages itself)
   $('#q').placeholder = listSearchable(v) ? `Search in ${v.title}...` : 'Search songs, artists, albums, playlists...';
   $('#b-search').textContent = listSearchable(v) ? 'Find' : 'Search';
@@ -2574,7 +2578,11 @@ function setupKeys() {
    Chromium keeps showing the previous picture, so restarting the player (switching between
    Spotify and YouTube Music) doesn't flash windows at their default spots for a moment. */
 function reveal() {
-  const show = () => document.documentElement.classList.add('ready');
+  const show = () => {
+    document.documentElement.classList.add('ready');
+    // (a service switch left a picture of the windows in front: gone once these are drawn)
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => window.desktop?.unfreeze?.(), 120)));
+  };
   // a skin is being put on: wait for it (at most 2.5 s), so its windows don't flash unskinned
   if (SKIN.ready) Promise.race([SKIN.ready, sleep(2500)]).then(show); else show();
 }
