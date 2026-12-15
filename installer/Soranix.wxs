@@ -38,7 +38,7 @@
          and the running app share one taskbar button -->
     <DirectoryRef Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcut" Guid="7D3B0C11-2E64-4B7A-A1C9-5F0E8B2D4C61" Win64="yes">
-        <Shortcut Id="StartMenuLnk" Name="Soranix" Description="Soranix - classic-style player for Spotify"
+        <Shortcut Id="StartMenuLnk" Name="Winamp (Soranix)" Description="Soranix - classic-style player for Spotify"
                   Target="[INSTALLFOLDER]Soranix.exe" WorkingDirectory="INSTALLFOLDER" Icon="SoranixIcon.ico">
           <ShortcutProperty Key="System.AppUserModel.ID" Value="Soranix" />
         </Shortcut>
@@ -47,7 +47,7 @@
     </DirectoryRef>
     <DirectoryRef Id="DesktopFolder">
       <Component Id="DesktopShortcut" Guid="2F8A5E93-1C7B-4D20-B6E4-9A3C1D7F0E25" Win64="yes">
-        <Shortcut Id="DesktopLnk" Name="Soranix" Description="Soranix - classic-style player for Spotify"
+        <Shortcut Id="DesktopLnk" Name="Winamp (Soranix)" Description="Soranix - classic-style player for Spotify"
                   Target="[INSTALLFOLDER]Soranix.exe" WorkingDirectory="INSTALLFOLDER" Icon="SoranixIcon.ico">
           <ShortcutProperty Key="System.AppUserModel.ID" Value="Soranix" />
         </Shortcut>

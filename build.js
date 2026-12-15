@@ -58,7 +58,7 @@ step('Setting the icon and name on Soranix.exe');
   vi.setFileVersion(pkg.version, lang);
   vi.setProductVersion(pkg.version, lang);
   vi.setStringValues({ lang, codepage: 1200 }, {
-    ProductName: 'Soranix', FileDescription: 'Soranix', InternalName: 'Soranix',
+    ProductName: 'Winamp (Soranix)', FileDescription: 'Winamp (Soranix)', InternalName: 'Soranix',
     OriginalFilename: 'Soranix.exe', CompanyName: 'Soranix', LegalCopyright: '',
     FileVersion: pkg.version, ProductVersion: pkg.version, // "1.0.345", not "1.0.345.0"
   });

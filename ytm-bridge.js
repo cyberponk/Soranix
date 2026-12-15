@@ -83,7 +83,8 @@ if (!window.__sx) window.__sx = (() => {
       if (a) artists = [a];
     }
     const thumbs = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
-    return { videoId: id, type, title: txt(cols[0]), artists, album, albumId, dur: toMs(durText), img: thumbs[0]?.url || '', imgLarge: big(thumbs.at(-1)?.url) };
+    // setVideoId: this entry's own id inside a playlist (removing it from the playlist needs it)
+    return { videoId: id, type, title: txt(cols[0]), artists, album, albumId, dur: toMs(durText), img: thumbs[0]?.url || '', imgLarge: big(thumbs.at(-1)?.url), setVideoId: r.playlistItemData?.playlistSetVideoId || '' };
   }
   const songs = j => walk(j, 'musicResponsiveListItemRenderer').map(song).filter(Boolean);
   // a cover in a shelf or grid (YouTube Music home and its "More" pages)
@@ -338,6 +339,26 @@ if (!window.__sx) window.__sx = (() => {
     async addToPlaylist(pid, ids) {
       const j = await call('browse/edit_playlist', { playlistId: String(pid), actions: (ids || []).map(v => ({ action: 'ACTION_ADD_VIDEO', addedVideoId: String(v), dedupeOption: 'DEDUPE_OPTION_SKIP' })) });
       if (j?.status && j.status !== 'STATUS_SUCCEEDED') throw new Error('YouTube Music did not add them (' + String(j.status).replace(/^STATUS_/, '').toLowerCase() + ')');
+      return true;
+    },
+    // Remove songs from one of your playlists, as the website's "Remove from playlist" does: each
+    // entry is named by its setVideoId (its place in the playlist) and its videoId. Songs read
+    // before Soranix kept setVideoIds are looked up in the playlist first.
+    async removeFromPlaylist(pid, items) {
+      const want = (items || []).map(x => ({ id: String(x?.id || ''), set: String(x?.set || '') })).filter(x => x.id);
+      if (!want.length) return true;
+      if (want.some(x => !x.set)) {
+        const all = await browseAll('VL' + String(pid), j => walk(j, 'musicResponsiveListItemRenderer').map(r => r.playlistItemData).filter(d => d?.videoId && d.playlistSetVideoId), 5000, ownList);
+        const used = new Set(want.map(x => x.set).filter(Boolean));
+        for (const x of want) {
+          if (x.set) continue;
+          const hit = all.find(d => d.videoId === x.id && !used.has(d.playlistSetVideoId));
+          if (!hit) throw new Error('a song is no longer in this playlist');
+          x.set = hit.playlistSetVideoId; used.add(x.set);
+        }
+      }
+      const j = await call('browse/edit_playlist', { playlistId: String(pid), actions: want.map(x => ({ action: 'ACTION_REMOVE_VIDEO', setVideoId: x.set, removedVideoId: x.id })) });
+      if (j?.status && j.status !== 'STATUS_SUCCEEDED') throw new Error('YouTube Music did not remove them (' + String(j.status).replace(/^STATUS_/, '').toLowerCase() + ')');
       return true;
     },
   };

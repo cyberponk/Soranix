@@ -2300,6 +2300,7 @@ async function songMenu(e, tracks, src) {
     { label: 'Add to queue', key: 'Q', fn: () => addToQueue(tracks) },
     src.from !== 'pl' && { label: 'Add to Soranix playlist', key: 'E', fn: () => { const n = plAdd(tracks, false); showMsg(`ADDED ${songs(n).toUpperCase()} TO PLAYLIST`); } },
     { label: 'Add to My playlists', key: 'M', sub: () => mixMenu(tracks) },
+    src.from === 'lib' && typeof ytOpenPl === 'function' && ytOpenPl() && tracks.some(t => svcOfRow(t) === 'yt') && { label: 'Remove from playlist', key: 'Del', fn: () => ytRemoveSongs(ytOpenPl(), tracks) },
     one && svcOfRow(one) === 'lf' && { label: 'Show in folder', fn: () => window.desktop?.lf?.('show-in-folder', one.id), _svc: true },
     src.from === 'lib' && L.view?.mixId && { label: 'Remove from this mixed playlist', key: 'Del', fn: () => mixRemove(mixById(L.view.mixId), tracks) },
     src.from === 'lib' && L.view?.mixId && one && { label: 'Move up', fn: () => mixMove(mixById(L.view.mixId), one, -1) },
@@ -2530,6 +2531,11 @@ function setupKeys() {
     }
     const plFocused = document.activeElement === $('#pllist');
     if (plFocused && (k === 'delete' || k === 'backspace')) { plRemove(); e.preventDefault(); return; }
+    // Delete in the library window, on songs of an open YouTube Music playlist: Remove from playlist (asked first)
+    if (k === 'delete' && !plFocused && !e.ctrlKey && !e.altKey && !e.metaKey && L.sel?.size && winEl('lib')?.classList.contains('active') && typeof ytOpenPl === 'function' && ytOpenPl()) {
+      const picked = [...L.sel].sort((a, b) => a - b).map(i => L.view.rows[i]).filter(r => r?.type === 'track');
+      if (picked.length) { ytRemoveSongs(ytOpenPl(), picked); e.preventDefault(); return; }
+    }
     if (plFocused && k === 'a' && (e.ctrlKey || e.metaKey)) { S.plSel = new Set(S.pl.map((_, i) => i)); renderPL(false); e.preventDefault(); return; }
     if (plFocused && k === 'enter' && S.plSel.size) { playFromPl(Math.min(...S.plSel)); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;

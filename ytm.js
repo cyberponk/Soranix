@@ -575,6 +575,7 @@ const ytRow = s => s && ({
   artist: s.artists.join(', '), artists: s.artists.map(n => ({ id: '', name: n })),
   album: s.album || '', albumId: s.albumId || '', dur: s.dur, img: s.img, imgLarge: s.imgLarge, ctx: null,
   mvt: s.type || '',   // ATV = audio track; OMV / UGC = a video
+  setVid: s.setVideoId || '',   // its entry in a YouTube Music playlist (for Remove from playlist)
 });
 /* Which upload to play for a row: always the audio track (a video's audio track is looked up
    once), or with Now Playing > Video on, the music video. Either way it counts as the row. */
@@ -1276,6 +1277,27 @@ async function scRemoveSongs(p, tracks) {
     L.view.rows = L.view.rows.filter(r => !gone.has(r.id)); if (L.view.all) L.view.all = L.view.all.filter(r => !gone.has(r.id));
     L.sel.clear(); renderView(); DB.del(YT.svc + ':pl:' + p.id);
     showMsg(`REMOVED ${songs(ids.length).toUpperCase()} FROM ${p.name.toUpperCase()}`, 2500);
+  } catch (e) { showMsg(W().up + ': ' + e.message.toUpperCase(), 4500); }
+}
+/* YouTube Music: the playlist open in the library (a playlist of yours, or one you saved), and
+   Remove from playlist for its songs (right-click, or the Delete key), asked first */
+const ytOpenPl = () => { const n = L.view?.node || ''; return YT.on && YT.svc === 'ytm' && n.startsWith('ytpl:') ? YT.playlists.find(p => 'ytpl:' + p.id === n) || null : null; };
+async function ytRemoveSongs(p, tracks) {
+  const mine = (tracks || []).filter(t => svcOfRow(t) === 'yt' && t.id);
+  if (!p || !mine.length) return;
+  if (!YT.signedIn) return showMsg('SIGN IN TO YOUTUBE MUSIC FIRST (LIBRARY)', 3000);
+  const what = mine.length === 1 ? `"${mine[0].name}"` : songs(mine.length);
+  if (!await winConfirm(`Remove ${what} from "${p.name}" on YouTube Music?`, { title: 'REMOVE SONGS', ok: 'Remove', danger: true })) return;
+  try {
+    await ytCall('removeFromPlaylist', p.id, mine.map(t => ({ id: t.id, set: t.setVid || '' })));
+    await DB.del(YT.svc + ':pl:' + p.id);
+    if (L.view?.node === 'ytpl:' + p.id) {
+      const gone = new Set(mine), goneSet = new Set(mine.map(t => t.setVid).filter(Boolean));
+      const keep = r => !gone.has(r) && !(r?.setVid && goneSet.has(r.setVid));
+      L.view.rows = L.view.rows.filter(keep); if (L.view.all) L.view.all = L.view.all.filter(keep);
+      L.sel.clear(); renderView();
+    }
+    showMsg(`REMOVED ${songs(mine.length).toUpperCase()} FROM ${p.name.toUpperCase()}`, 2500);
   } catch (e) { showMsg(W().up + ': ' + e.message.toUpperCase(), 4500); }
 }
 async function scMoveSongs(p, tracks, where) {

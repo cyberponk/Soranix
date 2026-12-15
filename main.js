@@ -465,7 +465,7 @@ app.whenReady().then(async () => {
     x: first.x + 16, y: first.y + 16, width: 275, height: 232,
     frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     resizable: false, maximizable: false, fullscreenable: false,
-    title: 'Soranix', icon: ICON, show: false,
+    title: 'Winamp (Soranix)', icon: ICON, show: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
@@ -567,7 +567,7 @@ app.whenReady().then(async () => {
     frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     enableLargerThanScreen: IS_MAC,
     resizable: false, movable: false, maximizable: false, fullscreenable: false,
-    title: 'Soranix', icon: ICON, show: false,
+    title: 'Winamp (Soranix)', icon: ICON, show: false,
     webPreferences: {
       preload: path.join(ROOT, 'preload.js'), contextIsolation: true, nodeIntegration: false,
       autoplayPolicy: 'no-user-gesture-required', // a music player may start audio without an extra click
@@ -911,8 +911,8 @@ app.whenReady().then(async () => {
   // played drawn across the button (yellow while paused). null: back to plain Soranix.
   ipcMain.on('taskbar-song', (_e, s) => {
     if (!host || host.isDestroyed()) return;
-    if (!s) { host.setTitle('Soranix'); host.setProgressBar(-1); return; }
-    const t = String(s.title || 'Soranix').slice(0, 200);
+    if (!s) { host.setTitle('Winamp (Soranix)'); host.setProgressBar(-1); return; }
+    const t = String(s.title || 'Winamp (Soranix)').slice(0, 200);
     if (host.getTitle() !== t) host.setTitle(t);
     const f = +s.dur > 0 ? Math.max(0, Math.min(1, +s.pos / +s.dur)) : -1;
     host.setProgressBar(f, { mode: s.paused ? 'paused' : 'normal' });
@@ -928,7 +928,7 @@ app.whenReady().then(async () => {
       osd = new BrowserWindow({
         width: W, height: H, frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
         resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
-        focusable: false, skipTaskbar: true, alwaysOnTop: true, show: false, title: 'Soranix',
+        focusable: false, skipTaskbar: true, alwaysOnTop: true, show: false, title: 'Winamp (Soranix)',
         webPreferences: { contextIsolation: true, nodeIntegration: false, javascript: false, sandbox: true },
       });
       osd.setIgnoreMouseEvents(true);
@@ -969,7 +969,7 @@ app.whenReady().then(async () => {
     const { nativeImage } = require('electron');
     const small = () => nativeImage.createFromPath(path.join(ROOT, 'icons', 'icon-64.png')).resize({ width: 36, height: 36, quality: 'best' }).toPNG();
     tray = new Tray(IS_WIN ? ICON : IS_MAC ? nativeImage.createFromBuffer(small(), { scaleFactor: 2 }) : path.join(ROOT, 'icons', 'icon-32.png'));
-    tray.setToolTip('Soranix');
+    tray.setToolTip('Winamp (Soranix)');
     const cmd = c => () => { if (win && !win.isDestroyed()) win.webContents.send('thumb-cmd', c); };
     refreshTrayMenu = () => tray?.setContextMenu(Menu.buildFromTemplate([
       { label: nativeText('Show Soranix'), click: showPlayer },
@@ -1031,7 +1031,7 @@ app.whenReady().then(async () => {
   });
   const YTM_URL = 'https://music.youtube.com/';
   const YTM_BRIDGE = fs.readFileSync(path.join(ROOT, 'ytm-bridge.js'), 'utf8');
-  const YTM_CALLS = new Set(['hello', 'state', 'play', 'pause', 'seek', 'vol', 'next', 'prev', 'load', 'search', 'liked', 'playlists', 'playlist', 'frame', 'videoFor', 'songFor', 'account', 'find', 'findPage', 'album', 'artist', 'home', 'shelfMore', 'history', 'cue', 'like', 'unlike', 'addToPlaylist', 'song', 'page']);
+  const YTM_CALLS = new Set(['hello', 'state', 'play', 'pause', 'seek', 'vol', 'next', 'prev', 'load', 'search', 'liked', 'playlists', 'playlist', 'frame', 'videoFor', 'songFor', 'account', 'find', 'findPage', 'album', 'artist', 'home', 'shelfMore', 'history', 'cue', 'like', 'unlike', 'addToPlaylist', 'removeFromPlaylist', 'song', 'page']);
   function ytmWindow() {
     if (ytm && !ytm.isDestroyed()) return ytm;
     const ses = session.fromPartition('persist:ytm');
