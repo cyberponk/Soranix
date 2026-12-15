@@ -8,7 +8,7 @@ const path = require('path');
 const PLAYABLE_EXT = new Set(['.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.wav', '.webm']);
 // the player can't read these itself: converted to MP3 just before they play (main.js lfConvert),
 // with Windows' own codecs (as Winamp's in_wm did) or ffmpeg. Videos give their sound.
-const UNSUPPORTED_EXT = new Set(['.wma', '.asf', '.ape', '.alac', '.aiff', '.aif', '.mpc', '.wv', '.mpg', '.mpeg', '.mp2', '.ac3']);
+const UNSUPPORTED_EXT = new Set(['.wma', '.asf', '.ape', '.alac', '.aiff', '.aif', '.mpc', '.wv', '.mpg', '.mpeg', '.mp2', '.ac3', '.spc']);
 const MIME_BY_EXT = {
   '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac',
   '.ogg': 'audio/ogg', '.opus': 'audio/opus', '.wav': 'audio/wav', '.webm': 'audio/webm',
@@ -248,6 +248,25 @@ function parseWav(fd, size) {
   return out;
 }
 
+/* ---- SPC (Super Nintendo music): its ID666 tag ----
+   Song, game and artist, and how long it plays before it fades (and the fade), in text or binary
+   form. Without a tag: 3 minutes and a 5 second fade. */
+function parseSpc(fd) {
+  const b = readSlice(fd, 0, 0x100);
+  const out = { spcLen: 180000, spcFade: 5000 };
+  if (b.length < 0x100 || b.toString('latin1', 0, 27) !== 'SNES-SPC700 Sound File Data' || b[0x23] !== 0x1A) { out.dur = out.spcLen + out.spcFade; return out; }
+  const str = (o, n) => b.toString('latin1', o, o + n).replace(/\0[\s\S]*$/, '').trim();
+  const digits = (o, n) => [...b.subarray(o, o + n)].every(c => c === 0 || (c >= 0x30 && c <= 0x39));
+  const text = digits(0xA9, 3) && digits(0xAC, 5);
+  let len, fade;
+  if (text) { len = parseInt(str(0xA9, 3), 10) || 0; fade = parseInt(str(0xAC, 5), 10) || 0; }
+  else { len = b[0xA9] | (b[0xAA] << 8) | (b[0xAB] << 16); fade = b.readUInt32LE(0xAC); }
+  if (len > 0 && len < 3600) { out.spcLen = len * 1000; out.spcFade = fade >= 0 && fade <= 60000 ? fade : 5000; }
+  out.title = str(0x2E, 32); out.album = str(0x4E, 32); out.artist = str(text ? 0xB1 : 0xB0, 32);
+  out.dur = out.spcLen + out.spcFade;
+  return out;
+}
+
 /* ---- M4A / MP4 ---- */
 function parseMp4(fd, size, wantCover) {
   const out = {};
@@ -398,6 +417,9 @@ function readTags(filePath, wantCover = false) {
       else if (ext === '.m4a' || ext === '.aac') meta = parseMp4(fd, st.size, wantCover);
       else if (ext === '.ogg' || ext === '.opus') meta = parseOgg(fd, st.size);
     } catch {} finally { fs.closeSync(fd); }
+  } else if (ext === '.spc' && st.size > 0) {
+    const fd = fs.openSync(filePath, 'r');
+    try { meta = parseSpc(fd); } catch {} finally { fs.closeSync(fd); }
   }
   // a WAV in another codec than plain PCM (IMA ADPCM, GSM...): the player can't read it, so it's converted
   const wavOdd = ext === '.wav' && meta.codec != null && ![1, 3, 0xFFFE].includes(meta.codec);
@@ -419,6 +441,7 @@ function readTags(filePath, wantCover = false) {
     fmt: ext.slice(1).toUpperCase(), playable,
     conv: !playable && (UNSUPPORTED_EXT.has(ext) || wavOdd),
     ...(ext === '.wav' ? { codec: meta.codec ?? 0 } : {}),
+    ...(ext === '.spc' ? { spcLen: meta.spcLen, spcFade: meta.spcFade } : {}),
     hasCover: !!(meta.hasCover || folderCover),
     folderCover,
     cover: meta.cover || null,

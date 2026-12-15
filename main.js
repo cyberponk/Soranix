@@ -73,7 +73,7 @@ const TYPES = {
   '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon', '.webp': 'image/webp',
 };
 // only the app's own files are served (never node_modules or anything else in the folder)
-const PUBLIC = new Set(['index.html', 'i18n.js', 'locales/languages.json', 'app.js', 'ytm.js', 'spf.js', 'local.js', 'shuffle-all.js', 'chat.js', 'navidrome.js', 'plex.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json']);
+const PUBLIC = new Set(['index.html', 'carry.html', 'carry.js', 'i18n.js', 'locales/languages.json', 'app.js', 'ytm.js', 'spf.js', 'local.js', 'shuffle-all.js', 'chat.js', 'navidrome.js', 'plex.js', 'radio.js', 'pandora.js', 'tunein.js', 'import-dl.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json']);
 const isPublic = rel => PUBLIC.has(rel) || /^icons\/[\w.-]+\.(png|ico|webp)$/.test(rel) || /^vendor\/[\w.-]+\.js$/.test(rel) || /^locales\/[a-z]{2,3}(?:-[a-z0-9]{2,8})*\.json$/i.test(rel);
 // where updates come from (GitHub releases of this repository, nothing else)
 const REPO = 'mixooo/Soranix';
@@ -268,12 +268,34 @@ else clearPortableTmp();   // (only the first copy: another one still uses them)
 const linkArg = argv => (argv || []).find(a => /^spotify:/i.test(a) || /^https?:\/\/(open\.spotify\.com|music\.youtube\.com|(www\.)?soundcloud\.com)\//i.test(a)) || '';
 let startLink = linkArg(process.argv);
 // Settings > Close to tray / Open when Windows starts (kept here: needed before the page loads).
-// TRAY.tray = closing the player keeps Soranix running in the tray (on unless turned off);
+// TRAY.tray = closing the player keeps Soranix running in the tray (off unless turned on: closing
+// quits, like Winamp);
 // minimizing is always a normal minimize to the taskbar. (Saved as closeTray: the old "tray"
 // setting meant minimize-to-tray, which hid Soranix from the taskbar.)
 const TRAY_FILE = () => path.join(app.getPath('userData'), 'tray.json');
-let TRAY = { tray: true, startup: false };
-try { const t = JSON.parse(fs.readFileSync(TRAY_FILE(), 'utf8')); TRAY = { tray: t.closeTray ?? true, startup: !!t.startup }; } catch {}
+let TRAY = { tray: false, startup: false };
+try { const t = JSON.parse(fs.readFileSync(TRAY_FILE(), 'utf8')); TRAY = { tray: t.closeTray ?? false, startup: !!t.startup }; } catch {}
+// Window places and sizes, and the playlist (the page's LS keys in LS_DISK_KEYS, app.js), are kept
+// in ui-state.json, written a moment after each change: localStorage reaches the disk only every
+// few seconds (lost if Soranix is ended before) and is limited in size.
+const UI_FILE = () => path.join(app.getPath('userData'), 'ui-state.json');
+let UI_STATE = null, uiSaveT = 0;
+const uiLoad = () => {
+  if (!UI_STATE) { try { UI_STATE = JSON.parse(fs.readFileSync(UI_FILE(), 'utf8')) || {}; } catch { UI_STATE = {}; } }
+  return UI_STATE;
+};
+const uiFlush = () => {
+  clearTimeout(uiSaveT); uiSaveT = 0;
+  if (!UI_STATE) return;
+  try { const tmp = UI_FILE() + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(UI_STATE)); fs.renameSync(tmp, UI_FILE()); } catch (e) { console.error('ui-state', e); }
+};
+ipcMain.on('ui-state-get', e => { e.returnValue = uiLoad(); });
+ipcMain.on('ui-state-set', (_e, k, v) => {
+  const s = uiLoad(); k = String(k);
+  if (v === undefined) delete s[k]; else s[k] = v;
+  clearTimeout(uiSaveT); uiSaveT = setTimeout(uiFlush, 300);
+});
+app.on('will-quit', uiFlush);
 const traySave = () => { try { fs.writeFileSync(TRAY_FILE(), JSON.stringify({ closeTray: TRAY.tray, startup: TRAY.startup })); } catch {} };
 const FROM_LOGIN = process.argv.includes('--tray');   // started by Windows at sign-in
 let tray = null, shownAt = 0;
@@ -866,6 +888,45 @@ app.whenReady().then(async () => {
       freezeTimer = setTimeout(unfreeze, 10000);    // whatever happens, never stay frozen
       return true;
     } catch (err) { console.error('freeze', err); unfreeze(); return false; }
+  });
+  // ---- the song playing when you switch service plays on until you play another (carry.js): a
+  // local song in a hidden window of its own (carry.html); a YouTube Music song in its own window
+  // (nothing to do here but remember it)
+  let carry = null, carryWin = null;
+  const carryDrop = () => { const w = carryWin; carryWin = null; carry = null; if (w && !w.isDestroyed()) w.destroy(); };
+  const carryJs = code => (carryWin && !carryWin.isDestroyed() ? carryWin.webContents.executeJavaScript(code).catch(() => null) : Promise.resolve(null));
+  app.on('before-quit', carryDrop);
+  ipcMain.handle('carry', async (e, fn, arg) => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents) return null;
+    if (fn === 'get') return carry;
+    if (fn === 'drop') { carryDrop(); return true; }
+    if (fn === 'start') {
+      carryDrop();
+      const a = arg || {};
+      if (a.kind === 'ytm') { carry = { kind: 'ytm', track: a.track || null }; return true; }
+      if (a.kind !== 'audio' || !/^\/lf\/\d+$/.test(String(a.path))) return false;
+      const w = carryWin = new BrowserWindow({
+        show: false, width: 200, height: 100, skipTaskbar: true, focusable: false, title: 'Winamp (Soranix)', icon: ICON,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, autoplayPolicy: 'no-user-gesture-required', backgroundThrottling: false, spellcheck: false },
+      });
+      eqWatch(w.webContents);   // (the equalizer, balance and sound output go along)
+      try {
+        await w.loadURL(ORIGIN + '/carry.html');
+        const ok = await w.webContents.executeJavaScript(`carryPlay(${JSON.stringify(String(a.path))}, ${Math.max(0, +a.t || 0)})`);
+        if (!ok) throw new Error('did not start');
+      } catch { if (carryWin === w) carryDrop(); return false; }
+      if (carryWin !== w) return false;
+      carry = { kind: 'audio', track: a.track || null };
+      return true;
+    }
+    if (!carry || carry.kind !== 'audio') return null;
+    if (fn === 'take') return carryJs(`carryTake(${Math.max(0, +arg?.t || 0)}, ${Math.max(0, Math.min(1, +arg?.vol || 0))})`);
+    if (fn === 'state') return carryJs('carryState()');
+    if (fn === 'pause') return carryJs('(A.pause(), true)');
+    if (fn === 'play') return carryJs('A.play().then(() => true, () => false)');
+    if (fn === 'seek') return carryJs(`(A.currentTime = ${Math.max(0, +arg || 0) / 1000}, true)`);
+    if (fn === 'vol') return carryJs(`(A.volume = ${Math.max(0, Math.min(1, +arg || 0))}, true)`);
+    return null;
   });
   ipcMain.on('unfreeze', e => { if (win && !win.isDestroyed() && e.sender === win.webContents) unfreeze(); });
   host.on('minimize', unfreeze); host.on('hide', unfreeze);
@@ -2280,13 +2341,14 @@ app.whenReady().then(async () => {
       if (Array.isArray(j.files)) LF.files = j.files.map(lfNorm);
       if (j.cache && typeof j.cache === 'object') LF.cache = j.cache;
       if (+j.nextId > 1) LF.nextId = +j.nextId;
+      if (typeof j.kinds === 'string') LF.kinds = j.kinds;
     } catch {}
   };
   let lfSaveT = 0;
   const lfSaveCfg = () => {
     clearTimeout(lfSaveT);
     lfSaveT = setTimeout(() => {
-      try { fs.writeFileSync(LF_FILE, JSON.stringify({ folders: LF.folders, files: LF.files, nextId: LF.nextId, cache: LF.cache })); } catch {}
+      try { fs.writeFileSync(LF_FILE, JSON.stringify({ folders: LF.folders, files: LF.files, nextId: LF.nextId, kinds: LF.kinds || '', cache: LF.cache })); } catch {}
     }, 400);
   };
   const lfDlFolder = () => {
@@ -2382,6 +2444,16 @@ app.whenReady().then(async () => {
     return run;
   }
   let lfReadOnce = false;
+  // At start nothing is read: local-music.json has every song, and the folders are watched while
+  // Soranix runs (⟳ reads them all again). Only a folder with nothing known yet (its first reading
+  // didn't finish) is read, or everything once when Soranix learns to play new kinds of files.
+  const LF_KINDS = [...PLAYABLE_EXT, ...UNSUPPORTED_EXT].sort().join(',') + '|wavcodec';
+  function lfScanNeeded() {
+    if (LF.kinds !== LF_KINDS) return lfScan().then(() => { LF.kinds = LF_KINDS; lfSaveCfg(); }).catch(() => {});
+    const files = Object.keys(LF.cache);
+    const empty = LF.folders.filter(d => !files.some(fp => lfUnder(fp, d)));
+    if (empty.length) lfScan({ roots: empty });
+  }
   // ---- formats the player can't read (WMA, APE, AIFF, MPG, ADPCM WAVs...): converted to an MP3 kept
   // in a cache folder (at most about 1 GB: the oldest go first), named after the file and its date so
   // a changed file is converted again. On Windows, Windows' own codecs do it first (Winamp's in_wm
@@ -2409,6 +2481,15 @@ $k = $actP.MakeGenericMethod([double]).Invoke($null, @($prep.TranscodeAsync()));
 $mp = Op ($in.Properties.GetMusicPropertiesAsync()) ([Windows.Storage.FileProperties.MusicProperties])
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 @{ title = $mp.Title; artist = $mp.Artist; album = $mp.Album; track = $mp.TrackNumber; year = $mp.Year; ms = [long]$mp.Duration.TotalMilliseconds; kbps = [int]($mp.Bitrate / 1000) } | ConvertTo-Json -Compress`;
+  function lfSpcRender(fp, wav, lenMs, fadeMs) {
+    return new Promise((resolve, reject) => {
+      const p = spawn(path.join(ROOT, 'helpers', 'spc2wav.exe'), [fp, wav, String(Math.round(lenMs)), String(Math.round(fadeMs))], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '';
+      p.stderr.on('data', d => { if (err.length < 2000) err += d; });
+      p.on('error', reject);
+      p.on('close', code => (code === 0 ? resolve() : reject(new Error((err.trim() || 'the SPC could not be played') + ''))));
+    });
+  }
   function lfWinConvert(fp, tmp) {
     return new Promise((resolve, reject) => {
       const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -2441,7 +2522,15 @@ $mp = Op ($in.Properties.GetMusicPropertiesAsync()) ([Windows.Storage.FileProper
       if (!fs.existsSync(out)) {
         fs.mkdirSync(LF_CONV_DIR, { recursive: true });
         const tmp = out.replace(/\.mp3$/, '.part.mp3');
-        if (!ff) info = await lfWinConvert(fp, tmp).catch(e => { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; });
+        if (!ff && /\.spc$/i.test(fp)) {
+          // SNES music: played by the sound chip's emulator (helpers/spc2wav.exe) into a WAV, then to MP3
+          const wav = out.replace(/\.mp3$/, '.part.wav'), c0 = LF.cache[fp] || {};
+          try {
+            await lfSpcRender(fp, wav, c0.spcLen || 180000, c0.spcFade ?? 5000);
+            info = await lfWinConvert(wav, tmp);
+            info.title = '';   // (the WAV has none: the SPC's own tag stays)
+          } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; } finally { try { fs.rmSync(wav, { force: true }); } catch {} }
+        } else if (!ff) info = await lfWinConvert(fp, tmp).catch(e => { try { fs.rmSync(tmp, { force: true }); } catch {} throw e; });
         else await new Promise((resolve, reject) => {
           const p = spawn(ff, ['-hide_banner', '-nostdin', '-y', '-i', fp, '-vn', '-map_metadata', '0', '-c:a', 'libmp3lame', '-q:a', '0', '-f', 'mp3', tmp], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
           p.stderr.on('data', d => { if (report.length < 20000) report += d; });
@@ -2557,7 +2646,7 @@ $mp = Op ($in.Properties.GetMusicPropertiesAsync()) ([Windows.Storage.FileProper
   ipcMain.handle('lf', async (_e, fn, arg) => {
     lfStart();
     // the list known so far, at once; the folders are read again in the background (first time / Rescan)
-    if (fn === 'list') { if (!lfReadOnce) { lfReadOnce = true; lfScan(); } return { folders: LF.folders, tracks: lfTracksNow(), dlFolder: lfDlFolder(), scanning: !!LFS.running }; }
+    if (fn === 'list') { if (!lfReadOnce) { lfReadOnce = true; lfScanNeeded(); } return { folders: LF.folders, tracks: lfTracksNow(), dlFolder: lfDlFolder(), scanning: !!LFS.running }; }
     if (fn === 'rescan') { lfReadOnce = true; lfScan({ force: true }); return { folders: LF.folders, tracks: lfTracksNow(), dlFolder: lfDlFolder(), scanning: true }; }
     if (fn === 'pick-files') {
       const r = await dialog.showOpenDialog(win, {
@@ -2627,7 +2716,7 @@ $mp = Op ($in.Properties.GetMusicPropertiesAsync()) ([Windows.Storage.FileProper
       if (IS_WIN) { try { return { ok: true, row: await lfConvert(fp, null) }; } catch (e) { winErr = e; } }
       let ff = await DL_TOOLS?.findFfmpeg?.().catch(() => null);
       // (Windows couldn't, and ffmpeg is only worth its download for the formats it alone reads)
-      if (!ff && winErr && !/\.(ape|mpc|wv|alac)$/i.test(fp)) return { error: winErr.message };
+      if (!ff && winErr && !/\.(ape|mpc|wv|alac)$/i.test(fp) || /\.spc$/i.test(fp)) { if (winErr) return { error: winErr.message }; }
       if (!ff && arg?.fetch) ff = await DL_TOOLS.installFfmpeg().catch(e => { throw new Error('Could not get ffmpeg: ' + e.message); });
       if (!ff) return { needFfmpeg: true, mb: 200 };
       const row = await lfConvert(fp, ff);

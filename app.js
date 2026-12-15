@@ -7,11 +7,36 @@ if (location.hostname === 'localhost') location.replace(location.href.replace('/
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Window places and sizes, and the playlist, are also kept in a file (ui-state.json, written by the
+// desktop app a moment after each change): localStorage reaches the disk only every few seconds
+// (lost if Soranix is ended before that) and is limited in size (a playlist of every local song
+// nearly filled it; the big lists now live only in the file).
+const LS_DISK_KEYS = new Set(['pos', 'sizes', 'treeW', 'shown', 'moved', 'zoom', 'zoomCustom', 'shadedWins', 'cols', 'mini', 'onTop', 'pl', 'plLib', 'plSrc']);
+const LS_BIG = new Set(['pl', 'plLib']);
+const LS_DISK = (() => { try { return window.desktop?.uiState?.() || null; } catch { return null; } })();
 const LS = {
-  get(k, d) { try { const v = localStorage.getItem('spotamp.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { localStorage.setItem('spotamp.' + k, JSON.stringify(v)); },
-  del(k) { localStorage.removeItem('spotamp.' + k); },
+  get(k, d) {
+    if (LS_DISK && LS_DISK_KEYS.has(k) && Object.prototype.hasOwnProperty.call(LS_DISK, k)) { const v = LS_DISK[k]; return v == null ? d : structuredClone(v); }
+    try { const v = localStorage.getItem('spotamp.' + k); return v == null ? d : JSON.parse(v); } catch { return d; }
+  },
+  set(k, v) {
+    if (LS_DISK && LS_DISK_KEYS.has(k)) {
+      LS_DISK[k] = v === undefined ? null : JSON.parse(JSON.stringify(v));
+      window.desktop.uiStateSet(k, LS_DISK[k]);
+      if (LS_BIG.has(k)) { try { localStorage.removeItem('spotamp.' + k); } catch {} return; }
+    }
+    try { localStorage.setItem('spotamp.' + k, JSON.stringify(v)); } catch (e) { console.warn('[storage] could not keep ' + k + ': ' + e.message); }
+  },
+  del(k) {
+    if (LS_DISK && LS_DISK_KEYS.has(k)) { delete LS_DISK[k]; window.desktop.uiStateSet(k, undefined); }
+    try { localStorage.removeItem('spotamp.' + k); } catch {}
+  },
 };
+// (kept before only in localStorage: into the file, once)
+if (LS_DISK) for (const k of LS_DISK_KEYS) {
+  if (Object.prototype.hasOwnProperty.call(LS_DISK, k)) continue;
+  try { const v = localStorage.getItem('spotamp.' + k); if (v != null) LS.set(k, JSON.parse(v)); } catch {}
+}
 const REDIRECT = location.origin + location.pathname;
 const API = 'https://api.spotify.com/v1';
 const SCOPES = [
@@ -2604,7 +2629,10 @@ async function boot() {
   if (svc === 'spotify') setTimeout(() => spwReady(), 4000);   // the Spotify web session starts in the background   // (YouTube Music / SoundCloud: once ytStart below has begun)
   // (each start shows the windows after its first, instant part: theme, library, account)
   if (svc === 'lf') {
-    window.desktop?.ytm?.('stop'); window.desktop?.sc?.('stop'); window.desktop?.spw?.('stop');
+    // (a YouTube Music song playing on across the switch keeps its window: carry.js)
+    const carrying = await window.desktop?.carry?.('get').catch(() => null);
+    if (carrying?.kind !== 'ytm') window.desktop?.ytm?.('stop');
+    window.desktop?.sc?.('stop'); window.desktop?.spw?.('stop');
     S._wantLf = true;
     const started = typeof lfStart === 'function' ? lfStart() : Promise.resolve();
     reveal(); return started;

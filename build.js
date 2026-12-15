@@ -9,7 +9,7 @@ const { execFileSync } = require('child_process');
 const ROOT = __dirname;
 const OUT = path.join(ROOT, 'release', 'Soranix');
 const DIST = path.join(ROOT, 'node_modules', 'electron', 'dist');
-const APP_FILES = ['main.js', 'preload.js', 'index.html', 'i18n.js', 'app.js', 'ytm.js', 'navidrome.js', 'navidrome-main.js', 'plex.js', 'plex-main.js', 'radio.js', 'radio-main.js', 'pandora.js', 'pandora-main.js', 'tunein.js', 'tunein-main.js', 'ytm-bridge.js', 'ytm-preload.js', 'eq-frame.js', 'spw-preload.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'downloads.js', 'import-dl.js', 'spf.js', 'local.js', 'local-tags.js', 'lf-scan-worker.js', 'shuffle-all.js', 'chat.js'];
+const APP_FILES = ['main.js', 'preload.js', 'index.html', 'i18n.js', 'app.js', 'ytm.js', 'navidrome.js', 'navidrome-main.js', 'plex.js', 'plex-main.js', 'radio.js', 'radio-main.js', 'pandora.js', 'pandora-main.js', 'tunein.js', 'tunein-main.js', 'ytm-bridge.js', 'ytm-preload.js', 'eq-frame.js', 'spw-preload.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'downloads.js', 'import-dl.js', 'spf.js', 'local.js', 'local-tags.js', 'lf-scan-worker.js', 'shuffle-all.js', 'carry.js', 'carry.html', 'chat.js'];
 const PORTABLE = process.argv.includes('--portable');    // a copy that keeps its data next to itself
 const SKIP_VMP = process.argv.includes('--skip-vmp');    // no castLabs account: Spotify Premium won't play
 const pkg = require('./package.json');
@@ -32,6 +32,9 @@ for (const f of fs.readdirSync(path.join(ROOT, 'icons')).filter(f => /\.(png|ico
 fs.mkdirSync(path.join(appDir, 'helpers'), { recursive: true });
 fs.copyFileSync(path.join(ROOT, 'helpers', 'balance.exe'), path.join(appDir, 'helpers', 'balance.exe'));
 fs.copyFileSync(path.join(ROOT, 'helpers', 'clip.exe'), path.join(appDir, 'helpers', 'clip.exe'));
+// SNES music (.spc) for the Local player: helpers/spc2wav.c on blargg's snes_spc (LGPL 2.1, its licence goes along)
+fs.copyFileSync(path.join(ROOT, 'helpers', 'spc2wav.exe'), path.join(appDir, 'helpers', 'spc2wav.exe'));
+fs.copyFileSync(path.join(ROOT, 'helpers', 'snes_spc', 'LICENSE-LGPL-2.1.txt'), path.join(appDir, 'helpers', 'spc2wav-LICENSE.txt'));
 fs.mkdirSync(path.join(appDir, 'vendor'), { recursive: true });
 for (const f of fs.readdirSync(path.join(ROOT, 'vendor')))
   fs.copyFileSync(path.join(ROOT, 'vendor', f), path.join(appDir, 'vendor', f));

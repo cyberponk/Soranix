@@ -114,6 +114,7 @@ async function lfRefresh(rescan = false) {
 /* ------------------------------------------------------------------ Playback */
 async function lfPlayRow(row, isQueued = false) {
   if (!row) return;
+  if (typeof carryEnd === 'function') carryEnd();   // (the song playing on from before a switch ends)
   let meta = LF_STATE.byId.get(String(row.id)) || row;
   if (meta.conv) {
     const ok = await lfConvReady(meta);

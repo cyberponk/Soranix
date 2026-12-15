@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Winamp (Soranix)</title></head>
+<body>
+<!-- A hidden window of its own (main.js 'carry'): the local song that was playing when you switched
+     service plays on here while the player restarts for the other service, until you play another. -->
+<audio id="A" preload="auto"></audio>
+<script>
+const A = document.getElementById('A');
+// starts the song (muted) at second t; true once it really plays
+function carryPlay(src, t) {
+  return new Promise(resolve => {
+    let done = false;
+    const end = v => { if (!done) { done = true; resolve(v); } };
+    A.muted = true;
+    A.addEventListener('loadedmetadata', () => { try { A.currentTime = Math.max(0, t || 0); } catch {} A.play().catch(() => end(false)); }, { once: true });
+    A.addEventListener('playing', () => end(true), { once: true });
+    A.addEventListener('error', () => end(false), { once: true });
+    setTimeout(() => end(false), 6000);
+    A.src = src;
+  });
+}
+// the page hands over: where its song is now, and its volume; from here it's heard here
+function carryTake(t, vol) {
+  try { if (Math.abs(A.currentTime - t) > 0.05) A.currentTime = Math.max(0, t); } catch {}
+  A.volume = Math.max(0, Math.min(1, +vol || 0));
+  A.muted = false;
+  return true;
+}
+const carryState = () => ({
+  pos: Math.round(A.currentTime * 1000),
+  dur: isFinite(A.duration) && A.duration > 0 ? Math.round(A.duration * 1000) : 0,
+  paused: A.paused, ended: A.ended,
+});
+</script>
+</body></html>

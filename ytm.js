@@ -144,7 +144,7 @@ const SC_LOCAL = {
 const SC_WINDOW = new Set(['signin', 'verify', 'logout', 'show', 'hide', 'stop', 'warm']);
 const scRoute = (fn, args) => (fn in SC_LOCAL ? Promise.resolve().then(() => SC_LOCAL[fn](...args))
   : SC_WINDOW.has(fn) ? window.desktop.sc(fn, args) : window.desktop.scapi(fn, args));
-const webCall = (svc, fn, ...args) => (svc === 'sc' ? scRoute(fn, args) : svc === 'nd' ? ndRoute(fn, args) : svc === 'px' ? pxRoute(fn, args) : svc === 'rb' ? rbRoute(fn, args) : svc === 'pd' ? pdRoute(fn, args) : svc === 'ti' ? tiRoute(fn, args) : window.desktop.ytm(fn, args))
+const webCall = (svc, fn, ...args) => ((fn === 'load' && typeof carryEnd === 'function' && CARRY.on && carryEnd()), svc === 'sc' ? scRoute(fn, args) : svc === 'nd' ? ndRoute(fn, args) : svc === 'px' ? pxRoute(fn, args) : svc === 'rb' ? rbRoute(fn, args) : svc === 'pd' ? pdRoute(fn, args) : svc === 'ti' ? tiRoute(fn, args) : window.desktop.ytm(fn, args))
   .catch(e => {
     const msg = String(e?.message || e).replace(/^Error invoking remote method '\w+': (Error: )?/, '');
     // SoundCloud wants its human check (or is blocking): Verify SoundCloud shows up in the library
@@ -258,15 +258,20 @@ function askService(saved, shown) {
 }
 async function switchService(s) {
   LS.set('service', s); LS.set('serviceNow', s); LS.set('switchAt', Date.now());
+  // the song playing goes on until you play another (carry.js): 'audio' (a local song, now in a
+  // window of its own) or 'ytm' (YouTube Music's window: not stopped)
+  const carried = typeof carryHandOff === 'function' ? await carryHandOff(s).catch(() => '') : '';
   // Shut down every active player & background service cleanly before switching
-  try { S.player?.pause?.(); } catch {}
-  try { S.player?.disconnect?.(); } catch {}
+  if (carried !== 'ytm') {
+    try { S.player?.pause?.(); } catch {}
+    try { S.player?.disconnect?.(); } catch {}
+  }
   try { if (typeof LF_AUDIO !== 'undefined' && LF_AUDIO.a) LF_AUDIO.a.pause(); } catch {}
   try { if (SCP.a) SCP.a.pause(); } catch {}
   const stops = [];
   if (s !== 'spotify') stops.push(window.desktop?.spw?.('stop')?.catch?.(() => {}));
   for (const o of ['ytm', 'sc']) {
-    if (o !== s) stops.push(window.desktop?.[o]?.('stop')?.catch?.(() => {}));
+    if (o !== s && !(o === 'ytm' && carried === 'ytm')) stops.push(window.desktop?.[o]?.('stop')?.catch?.(() => {}));
     else if (typeof spfOn === 'function' && spfOn() && o === 'ytm') stops.push(window.desktop?.ytm?.('pause')?.catch?.(() => {}));
   }
   await Promise.race([Promise.all(stops), sleep(300)]);
