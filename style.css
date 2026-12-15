@@ -339,6 +339,7 @@ input:not([type]):focus{box-shadow:inset 0 0 0 1px #0a0}
 .dlg-f input.need{box-shadow:inset 0 0 0 1px #e33}
 .dlg-btns{display:flex;justify-content:flex-end;gap:6px;margin-top:2px}
 .dlg-btns .btn{min-width:76px;padding:4px 12px}
+.dlg-btns .btn:focus{outline:1px dotted #000;outline-offset:-4px}   /* the button Enter presses */
 .btn.danger{background:linear-gradient(#ff9a8a,#c0301c);color:#fff;text-shadow:0 1px 0 #6008}
 .btn.danger:active{background:linear-gradient(#c0301c,#ff9a8a)}
 .dlg.shake{animation:dlgshake .25s}

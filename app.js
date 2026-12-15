@@ -3676,7 +3676,8 @@ function floatDlg(back) {
   });
   return () => back.isConnected && dlg.classList.contains('active');
 }
-function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', cancel = 'Cancel', danger = false, image = null, note = '', wide = false, cover = '' }) {
+// safe: Cancel on the right and focused first (so Enter cancels), for actions that can't be undone
+function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', cancel = 'Cancel', danger = false, image = null, note = '', wide = false, cover = '', safe = false }) {
   return new Promise(resolve => {
     closeMenus();
     const back = document.createElement('div');
@@ -3698,8 +3699,10 @@ function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', ca
         `<input data-i="${i}"${f.type ? ` type="${esc(f.type)}"` : ''} value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" spellcheck="false" autocomplete="off"></label>`).join('') +
       (image ? `</div></div><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" data-file hidden>` : '') +
       (note ? `<div class="dlg-note">${esc(note)}</div>` : '') +
-      `<div class="dlg-btns">${cancel ? `<button class="btn" data-c>${esc(cancel)}</button>` : ''}` +
-      `<button class="btn ${danger ? 'danger' : 'yellow'}" data-ok>${esc(ok)}</button></div></div></div>`;
+      (() => {
+        const c = cancel ? `<button class="btn" data-c>${esc(cancel)}</button>` : '', o = `<button class="btn ${danger ? 'danger' : 'yellow'}" data-ok>${esc(ok)}</button>`;
+        return `<div class="dlg-btns">${safe ? o + c : c + o}</div></div></div>`;
+      })();
     $('#desktop').appendChild(back);
     const active = floatDlg(back);
     const no = fields.length ? null : false;
@@ -3728,15 +3731,22 @@ function winDialog({ title = 'SORANIX', message = '', fields = [], ok = 'OK', ca
     const key = e => {
       if (!active()) return;   // (another window is in front: its keys are its own)
       e.stopPropagation();
+      // the buttons: Tab / Shift+Tab and the arrow keys move between them, Enter presses the focused one
+      const bs = $$('.dlg-btns .btn', back), at = bs.indexOf(document.activeElement);
       if (e.key === 'Escape') { e.preventDefault(); done(no); }
-      else if (e.key === 'Enter') { e.preventDefault(); submit(); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (at >= 0) bs[at].click(); else submit(); }
+      else if (bs.length && /^(Tab|Arrow(Left|Right|Up|Down))$/.test(e.key) && (at >= 0 || (e.key === 'Tab' && !inputs.length))) {
+        e.preventDefault();
+        const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1;
+        bs[at < 0 ? 0 : (at + step + bs.length) % bs.length].focus();
+      }
     };
     addEventListener('keydown', key, true);
     $('[data-ok]', back).onclick = submit;
     $('[data-c]', back)?.addEventListener('click', () => done(no));
     $('[data-x]', back).onclick = () => done(no);
     back.addEventListener('pointerdown', e => { if (e.target === back) { const d = $('.dlg', back); d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake'); } });
-    if (inputs[0]) { inputs[0].focus(); inputs[0].select(); } else $('[data-ok]', back).focus();
+    if (inputs[0]) { inputs[0].focus(); inputs[0].select(); } else (safe && $('[data-c]', back) || $('[data-ok]', back)).focus();
     reportShape();
   });
 }

@@ -835,7 +835,7 @@ async function ytList(base, load, { localTabs = false, push = true } = {}) {
     if (!view.rows.length) view.empty = 'Nothing here.';
     // Liked music and playlists: All / Songs / Videos, picked from what's already loaded (no requests)
     if (localTabs && view.rows.length && YT.svc === 'ytm') {
-      const all = view.rows.slice();
+      const all = view.rows.slice(); view.tabAll = all;   // (Remove from playlist takes songs out of it too)
       Object.assign(view, { tabs: [['all', 'All'], ['songs', 'Songs'], ['videos', 'Videos']], tabKey: 'all', onTab: k => {
         view.rows = k === 'all' ? all.slice() : all.filter(r => (r.mvt === 'MUSIC_VIDEO_TYPE_ATV') === (k === 'songs'));
         view.all = null; view.filter = ''; $('#q').value = ''; L.sel.clear();
@@ -864,7 +864,7 @@ async function ytOpenNode(id) {
   if (id === 'ytliked') return ytList({ node: id, title: W().liked, sub: W().name }, () => ytCached('liked', YT_KEEP.list, () => ytCall('liked')), { localTabs: true });
   if (id.startsWith('ytpl:')) {
     const p = YT.playlists.find(x => 'ytpl:' + x.id === id);
-    return ytList({ node: id, title: p?.name || 'Playlist', sub: p?.sub || W().name, img: p?.img }, () => ytCached('pl:' + id.slice(5), YT_KEEP.list, () => ytCall('playlist', id.slice(5))), { localTabs: true });
+    return ytList({ node: id, title: p?.name || 'Playlist', sub: p?.sub || W().name, img: p?.img, ytPl: { id: id.slice(5), name: p?.name || 'Playlist' } }, () => ytCached('pl:' + id.slice(5), YT_KEEP.list, () => ytCall('playlist', id.slice(5))), { localTabs: true });
   }
   if (id === 'ndlogin') return ndConnect();
   if (id === 'pdlogin') return pdConnect();
@@ -1034,7 +1034,7 @@ function ytOpenItem(r, noInfo = false) {
     if (!noInfo) openWebArtist({ name: r.name, img: r.imgLarge || r.img, id: r.id });
     return ytList({ node: 'ytsearch', title: r.name, sub: 'Songs', img: r.img }, () => ytCached('artist:' + r.id, YT_KEEP.list, () => ytCall('artist', r.id)), { localTabs: true });
   }
-  if (r.type === 'playlist') return ytList({ node: 'ytsearch', title: r.name, sub: r.owner || 'Playlist', img: r.img }, () => ytCached('pl:' + r.id, YT_KEEP.list, () => ytCall('playlist', r.id)), { localTabs: true });
+  if (r.type === 'playlist') return ytList({ node: 'ytsearch', title: r.name, sub: r.owner || 'Playlist', img: r.img, ytPl: YT.svc === 'ytm' ? { id: r.id, name: r.name } : null }, () => ytCached('pl:' + r.id, YT_KEEP.list, () => ytCall('playlist', r.id)), { localTabs: true });
 }
 async function ytLoadPlaylists(fresh) {
   if (!YT.signedIn) return ytRenderTree();
@@ -1281,20 +1281,22 @@ async function scRemoveSongs(p, tracks) {
 }
 /* YouTube Music: the playlist open in the library (a playlist of yours, or one you saved), and
    Remove from playlist for its songs (right-click, or the Delete key), asked first */
-const ytOpenPl = () => { const n = L.view?.node || ''; return YT.on && YT.svc === 'ytm' && n.startsWith('ytpl:') ? YT.playlists.find(p => 'ytpl:' + p.id === n) || null : null; };
+// (opened from the sidebar, or from Home / Search / a link: either way its view carries ytPl)
+const ytOpenPl = () => (YT.on && YT.svc === 'ytm' && L.view?.ytPl?.id ? L.view.ytPl : null);
 async function ytRemoveSongs(p, tracks) {
   const mine = (tracks || []).filter(t => svcOfRow(t) === 'yt' && t.id);
   if (!p || !mine.length) return;
   if (!YT.signedIn) return showMsg('SIGN IN TO YOUTUBE MUSIC FIRST (LIBRARY)', 3000);
   const what = mine.length === 1 ? `"${mine[0].name}"` : songs(mine.length);
-  if (!await winConfirm(`Remove ${what} from "${p.name}" on YouTube Music?`, { title: 'REMOVE SONGS', ok: 'Remove', danger: true })) return;
+  if (!await winConfirm(`Remove ${what} from "${p.name}" on YouTube Music?`, { title: 'REMOVE SONGS', ok: 'Remove', danger: true, safe: true })) return;
   try {
     await ytCall('removeFromPlaylist', p.id, mine.map(t => ({ id: t.id, set: t.setVid || '' })));
     await DB.del(YT.svc + ':pl:' + p.id);
-    if (L.view?.node === 'ytpl:' + p.id) {
+    if (L.view?.ytPl?.id === p.id) {
       const gone = new Set(mine), goneSet = new Set(mine.map(t => t.setVid).filter(Boolean));
       const keep = r => !gone.has(r) && !(r?.setVid && goneSet.has(r.setVid));
       L.view.rows = L.view.rows.filter(keep); if (L.view.all) L.view.all = L.view.all.filter(keep);
+      if (L.view.tabAll) { const left = L.view.tabAll.filter(keep); L.view.tabAll.splice(0, Infinity, ...left); }
       L.sel.clear(); renderView();
     }
     showMsg(`REMOVED ${songs(mine.length).toUpperCase()} FROM ${p.name.toUpperCase()}`, 2500);

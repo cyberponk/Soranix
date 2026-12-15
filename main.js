@@ -469,7 +469,7 @@ app.whenReady().then(async () => {
     webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
-    '<!DOCTYPE html><html><head><title>Soranix</title><style>html,body{margin:0;background:transparent;overflow:hidden}' +
+    '<!DOCTYPE html><html><head><title>Winamp (Soranix)</title><style>html,body{margin:0;background:transparent;overflow:hidden}' +
     'img{display:block;width:100vw;height:100vh;visibility:hidden}img.on{visibility:visible}</style></head>' +
     "<body><img id=\"i\" alt=\"\" onload=\"this.classList.add('on')\" onerror=\"this.classList.remove('on')\"></body></html>"));
   if (IS_WIN) host.setAppDetails({
