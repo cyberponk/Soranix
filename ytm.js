@@ -229,15 +229,14 @@ async function chooseService() {
   // just switched with the logo or Settings: no need to ask again
   const now = LS.get('serviceNow', '');
   if (now) { LS.del('serviceNow'); return now; }
-  if (LS.get('svcPicked', '') !== svcAllKeys()) await pickServices();
-  for (;;) {
-    const saved = LS.get('service', ''), shown = svcShown();
-    if (saved && !LS.get('serviceAsk', true)) return saved;
-    if (shown.length === 1) { LS.set('service', shown[0]); return shown[0]; }   // only one: nothing to ask
-    const s = await askService(saved, shown);
-    if (s) return s;
-    await pickServices();   // "Edit services"
-  }
+  // No question at start (the library shows Local music and YouTube Music together, and the logo,
+  // Settings > Music service and the library switch): the service you used last, else YouTube Music.
+  // ("Which services do you use?" isn't asked either: Settings > Music service changes that list.)
+  if (LS.get('svcPicked', '') !== svcAllKeys()) LS.set('svcPicked', svcAllKeys());
+  const saved = LS.get('service', ''), shown = svcShown();
+  const s = shown.includes(saved) ? saved : shown.includes('ytm') ? 'ytm' : shown[0] || 'ytm';
+  LS.set('service', s);
+  return s;
 }
 function askService(saved, shown) {
   return new Promise(resolve => {
@@ -302,7 +301,6 @@ function serviceMenu() {
     { label: 'TuneIn (radio)', check: cur === 'ti', disabled: !window.desktop?.tiapi, fn: () => cur !== 'ti' && switchService('ti') },
     '-',
     { label: 'Services to show', sub: svcTickItems },
-    { label: 'Ask every time Soranix starts', check: LS.get('serviceAsk', true), fn: () => LS.set('serviceAsk', !LS.get('serviceAsk', true)) },
   ];
 }
 
@@ -820,7 +818,7 @@ function ytTreeNodes() {
     // (TuneIn: no playlists or account, its directory to browse instead)
     ...(YT.svc === 'rb' ? [['ytliked', W().liked]]
       : YT.svc === 'ti' ? [['ytliked', W().liked], ...tiTreeNodes()]
-      : YT.signedIn ? [['ytliked', W().liked], ...(YT.svc === 'nd' ? ndTreeNodes() : YT.svc === 'px' ? pxTreeNodes() : []), ['grp', 'Playlists' + (YT.playlists.length ? ` (${YT.playlists.length})` : '')],
+      : YT.signedIn ? [['ytliked', W().liked], ...(YT.svc === 'ytm' ? [['ytshuffle', 'Shuffle all YouTube Music']] : []), ...(YT.svc === 'nd' ? ndTreeNodes() : YT.svc === 'px' ? pxTreeNodes() : []), ['grp', 'Playlists' + (YT.playlists.length ? ` (${YT.playlists.length})` : '')],
         ...YT.playlists.filter(p => !(YT.svc === 'pd' && p.quickMix)).map(p => ['ytpl:' + p.id, p.name, 1])]
       // (SoundCloud: its own sign-in refuses Soranix's built-in browser, so a token from your browser)
       : YT.svc === 'sc' ? [['scsignin', 'Sign in to SoundCloud'], ['scpaste', 'Sign in with authorized token']]
@@ -865,6 +863,7 @@ function scLoginFailed(msg) { libStatus(msg); showMsg('SOUNDCLOUD: ' + String(ms
 async function ytOpenNode(id) {
   L.node = id; ytRenderTree();
   if (id === 'ythome') return ytHome();
+  if (id === 'ytshuffle') return shufPlayAllYtm();   // (shuffle-all.js)
   if (id === 'ytsearch') { $('#q').focus(); return setView({ node: id, kind: 'track', title: 'Search ' + W().name, sub: 'Type in the box above and press Enter.', rows: [], empty: 'Search for any song or artist.' }); }
   if (id === 'ytliked') return ytList({ node: id, title: W().liked, sub: W().name }, () => ytCached('liked', YT_KEEP.list, () => ytCall('liked')), { localTabs: true });
   if (id.startsWith('ytpl:')) {
@@ -1625,7 +1624,7 @@ function comboYtmNodes() {
   return [
     ['grp', 'Find music'], ['ytsearch', 'Search YouTube Music'], ['ythome', 'Discover new music'],
     ['grp', 'Your library'],
-    ...(c.signedIn ? [['ytliked', 'Liked music'], ['grp', 'Playlists' + (c.playlists.length ? ` (${c.playlists.length})` : '')], ...c.playlists.map(([id, name]) => ['ytpl:' + id, name, 1])]
+    ...(c.signedIn ? [['ytliked', 'Liked music'], ['ytshuffle', 'Shuffle all YouTube Music'], ['grp', 'Playlists' + (c.playlists.length ? ` (${c.playlists.length})` : '')], ...c.playlists.map(([id, name]) => ['ytpl:' + id, name, 1])]
       : [['ytlogin', 'Sign in to YouTube Music']]),
   ];
 }

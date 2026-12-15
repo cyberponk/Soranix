@@ -833,7 +833,21 @@ function mixResume() {
   LS.del('mixResume');
   if (Date.now() - r.at > 60000) return;
   const i = S.now[r.i]?.uri === r.uri ? r.i : S.now.findIndex(x => x.uri === r.uri);
-  if (i >= 0) { MIX.wait = { uri: r.uri, from: r.at }; playIndex(i); }
+  if (i >= 0) { MIX.wait = { uri: r.uri, from: r.at }; playIndex(i); if (YT.on && YT.svc === 'ytm') mixYtCheck(i, r.uri); }
+}
+/* YouTube Music's website cues the last song you played on it when its page has loaded, which can
+   land on top of the song just asked for (the window was started for the switch): a moment later the
+   song is checked, and asked for again if the website put something else there */
+async function mixYtCheck(i, uri) {
+  for (let n = 0; n < 3; n++) {
+    await sleep(3500);
+    if (S.now[S.plCur]?.uri !== uri || S.plCur !== i) return;   // (you've moved on)
+    const want = S.now[i]?.id, st = await ytCall('state').catch(() => null);
+    if (!st || !want) return;
+    if ((st.id === want || YT.altOf?.[st.id] === want) && st.ps !== -1 && st.ps !== 5) return;   // it's the song, and it plays (or you paused it)
+    console.log(`[mix] YouTube Music had ${st.id} (state ${st.ps}) instead of ${want}: asked again`);
+    playIndex(i);
+  }
 }
 // how long a switch for a mixed playlist took, until the next song really plays (in the log)
 setInterval(() => {

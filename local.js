@@ -14,6 +14,8 @@ const LF_STATE = {
   dlFolder: '',
   node: 'lf:all',
   loaded: false,
+  scan: null,     // reading the folders in the background: { phase: 'walk' | 'tags', found, done, total }
+  scanLoud: false,   // (a folder you just added: say so when it's done)
 };
 
 const LF_AUDIO = {
@@ -267,7 +269,7 @@ function lfTreeNodes() {
     ? LF_STATE.folders.map((f, i) => ['lf:dir:' + i, f.split(/[\\/]/).filter(Boolean).pop() || f, 0])
     : [['lf:add-folder', 'No folders yet — click Open folder', 0]];
   const nodes = [
-    ['grp', 'My music' + (n ? ` (${n})` : '')],
+    ['grp', lfMyMusicLabel()],
     ['lf:all', 'All songs'],
     ['lf:albums', 'Albums'],
     ['lf:artists', 'Artists'],
@@ -403,7 +405,9 @@ async function lfAddFolder() {
   const res = await window.desktop.lf('pick-folder').catch(() => null);
   if (!res) return;
   lfApplyList(res);
-  showMsg(`LOCAL LIBRARY: ${LF_STATE.tracks.length} SONGS`, 2000);
+  // (read in the background: the songs appear as they're found, and the music keeps playing)
+  LF_STATE.scanLoud = true;
+  showMsg('READING THE FOLDER IN THE BACKGROUND...', 3000);
   if (locOn()) {
     showWin('lib', true);
     lfRenderTree();
@@ -418,6 +422,7 @@ async function lfAddDownloads() {
   const res = await window.desktop.lf('add-dl-folder').catch(() => null);
   if (!res) return;
   lfApplyList(res);
+  LF_STATE.scanLoud = true;
   showMsg('ADDED SORANIX DOWNLOADS FOLDER', 2000);
   if (locOn()) { lfRenderTree(); lfOpenNode('lf:all', false); }
 }
@@ -489,10 +494,8 @@ async function lfStart() {
 function setupLocalMusic() {
   if (S._wantLf && !locOn()) lfStart();
   window.desktop?.onLf?.(ev => {
-    if (ev?.type === 'changed') {
-      lfApplyList(ev);
-      if (locOn()) { lfRenderTree(); if (LF_STATE.node?.startsWith('lf:')) lfOpenNode(LF_STATE.node, false); }
-    }
+    if (ev?.type === 'progress') return lfScanProgress(ev);
+    if (ev?.type === 'changed') lfScanChanged(ev);
   });
   // Right-click a folder in the My music sidebar -> Remove folder
   $('#tree')?.addEventListener('contextmenu', e => {
@@ -520,6 +523,12 @@ function setupLocalMusic() {
     if (!paths.length) return;
     e.preventDefault(); e.stopPropagation();
     const res = await window.desktop.lf('add-paths', paths).catch(() => null);
+    if (res?.scanning && !res.added?.length) {   // only folders: they're read in the background
+      lfApplyList(res); LF_STATE.scanLoud = true;
+      showMsg('READING THE FOLDER IN THE BACKGROUND...', 3000);
+      if (locOn()) lfRenderTree(); else if (typeof comboOn === 'function' && comboOn()) ytRenderTree();
+      return;
+    }
     if (!res?.added?.length) return;
     lfApplyList(res);
     const added = res.added.map(lfToRow);
@@ -535,3 +544,38 @@ function setupLocalMusic() {
 }
 
 setupLocalMusic();
+
+/* ------------------------------------------------------------------ Reading folders in the background
+   main.js reads the folders in a thread of its own and tells how far it is ('progress') and, now
+   and then, the songs found so far ('changed'). The music keeps playing; the list fills as it goes. */
+function lfMyMusicLabel() {
+  const n = LF_STATE.tracks.length, sc = LF_STATE.scan;
+  const fmtN = x => Number(x || 0).toLocaleString();
+  if (sc?.phase === 'walk') return `My music (looking for songs: ${fmtN(sc.found)})`;
+  if (sc?.phase === 'tags' && sc.total) return `My music (reading ${Math.floor(sc.done * 100 / sc.total)}%: ${fmtN(sc.done)} / ${fmtN(sc.total)})`;
+  return 'My music' + (n ? ` (${fmtN(n)})` : '');
+}
+// the tree's "My music" line, updated in place (no redraw for every step)
+function lfScanShow() {
+  const text = lfMyMusicLabel();
+  for (const g of $$('#tree .node.grp')) if (g.textContent.startsWith('My music')) { g.textContent = text; break; }
+  if (locOn() && L.view?.node?.startsWith('lf:') && LF_STATE.scan) libStatus('Reading your music folders in the background: ' + text.replace(/^My music \(|\)$/g, ''));
+}
+function lfScanProgress(ev) {
+  if (ev.phase === 'done') {
+    const loud = LF_STATE.scanLoud; LF_STATE.scan = null; LF_STATE.scanLoud = false;
+    if (loud) showMsg(`LOCAL LIBRARY: ${LF_STATE.tracks.length.toLocaleString()} SONGS`, 2500);
+  } else LF_STATE.scan = ev;
+  lfScanShow();
+}
+function lfScanChanged(ev) {
+  const before = LF_STATE.tracks.length;
+  lfApplyList(ev);
+  if (!ev.scanning) LF_STATE.scan = null;
+  if (locOn()) lfRenderTree(); else if (typeof comboOn === 'function' && comboOn()) ytRenderTree();
+  if (!locOn() || !LF_STATE.node?.startsWith('lf:')) return;
+  // the open list: refreshed while it's short (a folder that's filling up); a long one you may be
+  // scrolling through is left alone until the reading is done (and then only if songs came or went)
+  const shown = L.view?.rows?.length || 0;
+  if (ev.scanning ? shown < 300 : (LF_STATE.tracks.length !== before || shown < 300)) lfOpenNode(LF_STATE.node, false);
+}
