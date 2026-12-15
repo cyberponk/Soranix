@@ -259,7 +259,8 @@ function lfTreeHead() {
   $('#th-open-files').onclick = () => lfOpenFiles();
 }
 
-function lfRenderTree() {
+// the sidebar's items for My music (also shown under "Local music" while YouTube Music is on: comboRenderTree)
+function lfTreeNodes() {
   const n = LF_STATE.tracks.length;
   const dlAdded = LF_STATE.dlFolder && LF_STATE.folders.some(f => f.toLowerCase() === LF_STATE.dlFolder.toLowerCase());
   const folderNodes = LF_STATE.folders.length
@@ -274,6 +275,11 @@ function lfRenderTree() {
     ...folderNodes,
     ...(!dlAdded ? [['grp', 'Shortcuts'], ['lf:add-dl', '+ Add Soranix downloads']] : []),
   ];
+  return nodes;
+}
+function lfRenderTree() {
+  const nodes = lfTreeNodes();
+  if (comboOn()) return comboRenderTree(nodes, LF_STATE.node);
   $('#tree').innerHTML = nodes.map(([id, label, lvl]) => id === 'grp'
     ? `<div class="node grp">${esc(label)}</div>`
     : `<div class="node${LF_STATE.node === id ? ' sel' : ''}" data-id="${esc(id)}" style="--lvl:${lvl || 0}" title="${esc(label)}">${esc(label)}</div>`).join('');
@@ -469,8 +475,12 @@ async function lfStart() {
   $('#acct').classList.add('on'); $('#acct').title = 'Local player (your PC)';
   $('#b-eject').title = 'Open folder (L)';
   S.player = lfPlayer; S.deviceId = 'local'; S.activated = true;
+  // picked under "Local music" in the YouTube Music library: that item opens (an action, after the list)
+  const want = comboTakeNode('lf'), act = want && /^lf:(add-|open-)/.test(want);
+  if (want) LF_STATE.node = act ? 'lf:all' : want;
   lfTreeHead(); lfRenderTree();
   await lfRefresh(false);
+  if (act) lfOpenNode(want);
   switchDone('Local player');
   mixResume();
 }

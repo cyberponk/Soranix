@@ -804,7 +804,15 @@ function ytTreeHead() {
   if ($('#th-new')) $('#th-new').onclick = () => scNewPlaylist([]);
 }
 function ytRenderTree() {
-  const nodes = [
+  const nodes = ytTreeNodes();
+  if (YT.svc === 'ytm' && YT.ready) comboKeepYtm();
+  if (comboOn()) return comboRenderTree(nodes, L.node);
+  $('#tree').innerHTML = nodes.map(([id, label, lvl]) => id === 'grp'
+    ? `<div class="node grp">${esc(label)}</div>`
+    : `<div class="node${L.node === id ? ' sel' : ''}" data-id="${esc(id)}" style="--lvl:${lvl || 0}" title="${esc(label)}">${esc(label)}</div>`).join('');
+}
+function ytTreeNodes() {
+  return [
     ['grp', 'Find music'],
     ...(YT.svc === 'sc' && YT.blocked ? [['scverify', 'Verify SoundCloud (bot check)']] : []),
     ['ytsearch', 'Search ' + W().name], ['ythome', 'Discover new music'],
@@ -823,9 +831,6 @@ function ytRenderTree() {
     // (the YouTube Music window itself stays hidden; it only shows for signing in, when you're signed out)
     ...(YT.signedIn && YT.svc !== 'rb' && YT.svc !== 'ti' ? [['grp', 'Account'], ['ytlogout', 'Log out' + (YT.account ? ' ' + YT.account : '')]] : []),
   ];
-  $('#tree').innerHTML = nodes.map(([id, label, lvl]) => id === 'grp'
-    ? `<div class="node grp">${esc(label)}</div>`
-    : `<div class="node${L.node === id ? ' sel' : ''}" data-id="${esc(id)}" style="--lvl:${lvl || 0}" title="${esc(label)}">${esc(label)}</div>`).join('');
 }
 async function ytList(base, load, { localTabs = false, push = true } = {}) {
   const view = { ...base, kind: 'track', rows: [], loading: true };
@@ -1075,7 +1080,11 @@ async function ytStart(svc = 'ytm') {
   $('#login').style.display = 'none'; $('#libmain').style.display = '';
   S.player = ytPlayer; S.deviceId = 'ytm'; S.activated = true;
   showMsg(W().up + ' - STARTING...', 4000);
-  ytTreeHead(); ytRenderTree(); ytOpenNode('ythome');   // opens with Discover new music
+  // (picked under "YouTube Music" in the Local player's library: that item opens instead, its
+  // playlist named from the saved copy until the real list arrives)
+  const want = comboTakeNode(svc);
+  if (want?.startsWith('ytpl:') && !YT.playlists.length) YT.playlists = (LS.get('comboYtm', {}).playlists || []).map(([id, name]) => ({ id, name, sub: W().name, img: '' }));
+  ytTreeHead(); ytRenderTree(); ytOpenNode(want || 'ythome');   // opens with Discover new music
   for (let i = 0; i < 80 && !YT.ready && !YT.blocked; i++) {
     try { const h = await ytCall('hello'); if (h?.blocked) YT.blocked = true; else if (h?.hasPlayer) { YT.ready = true; YT.signedIn = h.signedIn; switchDone(W().name); } }
     catch {}
@@ -1595,4 +1604,74 @@ function linkSetup() {   // (from boot: app.js is loaded after this file)
     e.preventDefault();
     if (lk) playLink(lk); else showMsg('NOT A SPOTIFY, YOUTUBE MUSIC OR SOUNDCLOUD LINK', 2500);
   });
+}
+
+/* ---------- one library for Local music and YouTube Music ----------
+   While either is on (and both are among your services), the sidebar shows both as roots, each
+   with its own items. The service that's on works as always; an item of the other one switches
+   to it (the player restarts in that mode, as the logo's switch does) and opens that item there.
+   A root's arrow folds it (remembered). */
+const COMBO_NAMES = { lf: 'Local music', ytm: 'YouTube Music' };
+const comboOn = () => YT.on && (YT.svc === 'lf' || YT.svc === 'ytm') && !!window.desktop?.lf && !!window.desktop?.ytm &&
+  ['lf', 'ytm'].every(k => svcShown().includes(k));
+// what the YouTube Music root shows while the Local player is on (YouTube Music isn't running then)
+function comboKeepYtm() {
+  const v = { signedIn: !!YT.signedIn, playlists: YT.playlists.map(p => [p.id, p.name]) };
+  const old = LS.get('comboYtm', null);
+  if (JSON.stringify(old) !== JSON.stringify(v)) LS.set('comboYtm', v);
+}
+function comboYtmNodes() {
+  const c = LS.get('comboYtm', { signedIn: false, playlists: [] });
+  return [
+    ['grp', 'Find music'], ['ytsearch', 'Search YouTube Music'], ['ythome', 'Discover new music'],
+    ['grp', 'Your library'],
+    ...(c.signedIn ? [['ytliked', 'Liked music'], ['grp', 'Playlists' + (c.playlists.length ? ` (${c.playlists.length})` : '')], ...c.playlists.map(([id, name]) => ['ytpl:' + id, name, 1])]
+      : [['ytlogin', 'Sign in to YouTube Music']]),
+  ];
+}
+// the Local root while YouTube Music is on: the song list is read once from this PC (no network)
+let comboLfAsked = false;
+function comboLfNodes() {
+  if (!LF_STATE.loaded && !comboLfAsked) {
+    comboLfAsked = true;
+    window.desktop.lf('list').then(res => { if (res) { lfApplyList(res); if (comboOn() && YT.svc === 'ytm') ytRenderTree(); } }).catch(() => {});
+  }
+  return lfTreeNodes();
+}
+function comboRenderTree(own, selId) {
+  const cur = YT.svc, open = LS.get('comboOpen', { lf: true, ytm: true });
+  const order = ['lf', 'ytm'];   // always in this order, whichever is on
+  $('#tree').innerHTML = order.map(svc => {
+    const mine = svc === cur, shut = open[svc] === false;
+    const nodes = mine ? own : svc === 'lf' ? comboLfNodes() : comboYtmNodes();
+    return `<div class="node root${mine ? ' cur' : ''}" data-root="${svc}" title="${mine ? 'On now' : 'Click an item to switch to ' + COMBO_NAMES[svc]}">` +
+      `<span class="tw">${shut ? '\u25B8' : '\u25BE'}</span>${esc(COMBO_NAMES[svc])}</div>` +
+      (shut ? '' : nodes.map(([id, label, lvl]) => id === 'grp'
+        ? `<div class="node grp" style="--lvl:1">${esc(label)}</div>`
+        : `<div class="node${mine ? '' : ' other'}${mine && selId === id ? ' sel' : ''}" data-id="${esc(mine ? id : 'sw:' + svc + ':' + id)}" style="--lvl:${(lvl || 0) + 1}" title="${esc(label)}">${esc(label)}</div>`).join(''));
+  }).join('');
+}
+// a root clicked: folded / unfolded. Answers true when the click was the combined tree's own.
+function comboTreeClick(e) {
+  const r = e.target.closest('.node[data-root]');
+  if (r) {
+    const open = LS.get('comboOpen', { lf: true, ytm: true }); open[r.dataset.root] = open[r.dataset.root] === false;
+    LS.set('comboOpen', open);
+    (locOn() ? lfRenderTree : ytRenderTree)();
+    return true;
+  }
+  const n = e.target.closest('.node[data-id^="sw:"]');
+  if (!n) return false;
+  const [, svc, ...rest] = n.dataset.id.split(':');
+  LS.set('comboNode', { svc, node: rest.join(':') });
+  showMsg('SWITCHING TO ' + COMBO_NAMES[svc].toUpperCase() + '...', 3000);
+  switchService(svc);
+  return true;
+}
+// the item picked in the other root, taken once when that service starts
+function comboTakeNode(svc) {
+  const w = LS.get('comboNode', null);
+  if (!w) return '';
+  LS.del('comboNode');
+  return w.svc === svc ? String(w.node || '') : '';
 }

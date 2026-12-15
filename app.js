@@ -1043,6 +1043,8 @@ function setupLib() {
   // double-click never fires there.)
   let lastTreeClick = { id: '', at: 0 };
   $('#tree').onclick = e => {
+    // (Local music + YouTube Music in one tree: a root folds, the other one's items switch to it)
+    if (typeof comboTreeClick === 'function' && comboTreeClick(e)) return;
     const n = e.target.closest('.node[data-id]'); if (!n) return;
     const id = n.dataset.id, now = performance.now();
     const twice = lastTreeClick.id === id && now - lastTreeClick.at < 450;
